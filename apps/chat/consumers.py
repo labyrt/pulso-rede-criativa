@@ -27,6 +27,12 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         session = self.scope.get("session") or {}
         if session.get(mfa_lib.SESSION_VERIFIED_KEY) == user.id:
             return True
+        cookies = self.scope.get("cookies") or {}
+        raw_device = cookies.get(mfa_lib.TRUSTED_DEVICE_COOKIE)
+        if raw_device:
+            device = await database_sync_to_async(mfa_lib.trusted_device_for)(user, raw_device)
+            if device is not None:
+                return True
         return not await database_sync_to_async(
             lambda: MfaCredential.objects.filter(user_id=user.id, is_active=True).exists()
         )()

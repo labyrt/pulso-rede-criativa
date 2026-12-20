@@ -23,7 +23,7 @@ class MfaTests(TestCase):
     def enable_mfa(self):
         """Run setup+confirm through the API; return (secret, recovery_codes)."""
         self.client.force_authenticate(self.user)
-        setup = self.client.post(reverse("mfa-setup"))
+        setup = self.client.post(reverse("mfa-setup"), {"password": PASSWORD}, format="json")
         self.assertEqual(setup.status_code, 200)
         secret = setup.data["secret"]
         confirm = self.client.post(
@@ -47,7 +47,7 @@ class MfaTests(TestCase):
 
     def test_setup_secret_is_encrypted_at_rest(self):
         self.client.force_authenticate(self.user)
-        setup = self.client.post(reverse("mfa-setup"))
+        setup = self.client.post(reverse("mfa-setup"), {"password": PASSWORD}, format="json")
         self.assertIn("otpauth://totp/", setup.data["otpauth_url"])
         self.assertIn("<svg", setup.data["qr_svg"])
         credential = MfaCredential.objects.get(user=self.user)
@@ -57,7 +57,7 @@ class MfaTests(TestCase):
 
     def test_confirm_rejects_wrong_code_and_stays_pending(self):
         self.client.force_authenticate(self.user)
-        self.client.post(reverse("mfa-setup"))
+        self.client.post(reverse("mfa-setup"), {"password": PASSWORD}, format="json")
         response = self.client.post(reverse("mfa-confirm"), {"code": "000000"}, format="json")
         # 000000 could theoretically be the real code; only assert rejection
         # when it is not.

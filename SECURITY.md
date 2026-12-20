@@ -8,6 +8,8 @@ Não abra uma issue pública para vulnerabilidades. Envie um relato privado ao m
 
 - Senhas usam Argon2 como algoritmo preferencial.
 - MFA opcional (TOTP, aplicativo autenticador) por usuário: o segredo é cifrado em repouso com Fernet, códigos de recuperação de uso único são guardados só como hash, códigos TOTP não podem ser reutilizados e tentativas erradas repetidas bloqueiam a verificação temporariamente. Login com senha, login social e handoff nativo passam pela verificação quando o MFA está ativo; tokens de API existentes são revogados ao ativar ou desativar o MFA, e um token de API deve ser tratado como credencial equivalente a uma sessão verificada.
+- Endurecimento do MFA: ativar, desativar e regenerar códigos de recuperação exigem a senha atual (quando a conta tem senha) mais um código válido, com o mesmo bloqueio por tentativas; a configuração pendente expira em 15 minutos; a verificação roda sob trava de linha para impedir replay e corrida no contador de tentativas; comparações de código são em tempo constante. "Lembrar este dispositivo" (30 dias, opcional) guarda só o hash de um token aleatório no servidor e um cookie `HttpOnly`/`SameSite=Lax` (e `Secure` em produção) no navegador; ele pula apenas a segunda etapa, nunca a senha, é vinculado à conta e é revogado ao desativar o MFA, trocar a senha ou pelo botão de esquecer dispositivos. Eventos de segurança do MFA (ativação, falhas, bloqueio, uso de recuperação, dispositivo lembrado, reset administrativo) ficam em trilha de auditoria sem segredos e sem IP/navegador em texto puro (só hashes com chave).
+- Recuperação assistida de MFA é feita pela operação com `python manage.py reset_mfa <usuário>`, com confirmação e registro em auditoria, depois de verificar a identidade fora do sistema. `python manage.py cleanup_mfa` remove setups expirados, dispositivos vencidos e registros antigos.
 - Sessões usam cookies `HttpOnly`, `SameSite=Lax` e `Secure` em produção.
 - Toda mutação feita pelo navegador exige CSRF.
 - API tem throttling distinto para autenticação, publicação e IA.
@@ -19,5 +21,7 @@ Não abra uma issue pública para vulnerabilidades. Envie um relato privado ao m
 - Em produção, a mídia é enviada ao provedor configurado por `CLOUDINARY_URL`; o segredo nunca chega ao navegador.
 
 ## Limites honestos
+
+Passkey/WebAuthn ainda **não** está implementado. O caminho avaliado é adotar o módulo `allauth.mfa` do django-allauth (extra `mfa`, que traz a dependência `fido2`) como método adicional ao TOTP atual, o que exige: adicionar a dependência, migrar/conviver com o modelo de autenticadores do allauth sem enfraquecer o fluxo customizado de login, cerimônias de registro/autenticação com RP ID e origem corretos em produção, interface de gerenciamento de passkeys e testes com autenticador virtual. Fazer isso pela metade (sem attestation/verificação completas) criaria falsa sensação de segurança, por isso ficou como plano documentado em vez de implementação parcial.
 
 A proteção das mensagens é **criptografia em repouso**, e não criptografia ponta a ponta. O servidor precisa decifrar o conteúdo para entregar a participantes autenticados. Antes de um lançamento comercial, o projeto ainda requer auditoria independente, política LGPD, moderação, backups testados, observabilidade, antivírus para uploads e um provedor TURN autenticado para chamadas WebRTC.

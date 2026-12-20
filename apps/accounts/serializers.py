@@ -1,13 +1,14 @@
 import re
 
-from django.contrib.auth import password_validation
+from django.contrib.auth import password_validation, update_session_auth_hash
 from django.contrib.auth.models import update_last_login
 from django.db import transaction
 from rest_framework import serializers
 
 from apps.common.media import MediaUploadError, store_image
 
-from .models import Block, Follow, Profile, User
+from . import mfa as mfa_lib
+from .models import Block, Follow, MfaTrustedDevice, Profile, User
 
 
 RANDOM_PIX_KEY_RE = re.compile(
@@ -248,6 +249,16 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             update_last_login(None, user)
         if user_data or password:
             user.save()
+        if password:
+            # A new password revokes remembered devices and API tokens: they
+            # were trusted under the old credential.
+            MfaTrustedDevice.objects.filter(credential__user=user).delete()
+            from rest_framework.authtoken.models import Token
+
+            Token.objects.filter(user=user).delete()
+            mfa_lib.record_security_event(user, "password_changed_devices_revoked", request)
+            if request is not None and getattr(request, "user", None) == user:
+                update_session_auth_hash(request, user)
         if pix_key is not None:
             instance.set_pix_key(pix_key)
         return super().update(instance, validated_data)

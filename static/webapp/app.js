@@ -143,7 +143,7 @@
         button.textContent = "Entrando no pulso...";
         try {
           if (form === loginForm && pendingMfaSession) {
-            await api("/api/v1/auth/mfa/verify/", { method: "POST", body: JSON.stringify({ code: form.elements.mfa_code.value.trim() }) });
+            await api("/api/v1/auth/mfa/verify/", { method: "POST", body: JSON.stringify({ code: form.elements.mfa_code.value.trim(), remember_device: Boolean(form.elements.remember_device?.checked) }) });
           } else {
             await api(form === loginForm ? "/api/v1/auth/login/" : "/api/v1/auth/register/", { method: "POST", body: JSON.stringify(serialize(form)) });
           }
@@ -470,22 +470,42 @@
     try {
       const status = await api("/api/v1/auth/mfa/status/");
       if (status.enabled) {
-        box.innerHTML = `<p><strong>Autenticação em dois fatores ativa.</strong> <small>${status.recovery_codes_remaining} código(s) de recuperação restante(s).</small></p>
+        box.innerHTML = `<p><strong>Autenticação em dois fatores ativa.</strong> <small>${status.recovery_codes_remaining} código(s) de recuperação restante(s) · ${status.trusted_devices || 0} dispositivo(s) lembrado(s).</small></p>
           <label>Senha atual<input type="password" id="mfa-disable-password" autocomplete="current-password"></label>
           <label>Código do aplicativo <small>ou de recuperação</small><input id="mfa-disable-code" autocomplete="one-time-code" placeholder="000000"></label>
-          <button type="button" class="outline-button" id="mfa-disable">Desativar dois fatores</button>`;
+          <button type="button" class="outline-button" id="mfa-regenerate">Gerar novos códigos de recuperação</button>
+          <button type="button" class="outline-button" id="mfa-revoke-devices">Esquecer dispositivos lembrados</button>
+          <button type="button" class="outline-button" id="mfa-disable">Desativar dois fatores</button>
+          <div id="mfa-regenerated-area"></div>`;
+        const mfaCredentials = () => ({ password: $("#mfa-disable-password").value, code: $("#mfa-disable-code").value.trim() });
         $("#mfa-disable").addEventListener("click", async () => {
           try {
-            await api("/api/v1/auth/mfa/disable/", { method: "POST", body: JSON.stringify({ password: $("#mfa-disable-password").value, code: $("#mfa-disable-code").value.trim() }) });
+            await api("/api/v1/auth/mfa/disable/", { method: "POST", body: JSON.stringify(mfaCredentials()) });
             toast("Dois fatores desativado.", "success"); loadMfaSettings();
+          } catch (error) { toast(error.message, "error"); }
+        });
+        $("#mfa-regenerate").addEventListener("click", async () => {
+          try {
+            const result = await api("/api/v1/auth/mfa/recovery/regenerate/", { method: "POST", body: JSON.stringify(mfaCredentials()) });
+            $("#mfa-regenerated-area").innerHTML = `<p><small>Novos códigos de recuperação. Os antigos pararam de funcionar. Guarde estes em um lugar seguro; eles aparecem uma única vez.</small></p>
+              <div class="pix-code">${result.recovery_codes.map(escapeHtml).join("<br>")}</div>
+              <button type="button" class="outline-button" id="mfa-regenerated-done">Já guardei os códigos</button>`;
+            $("#mfa-regenerated-done").addEventListener("click", loadMfaSettings);
+          } catch (error) { toast(error.message, "error"); }
+        });
+        $("#mfa-revoke-devices").addEventListener("click", async () => {
+          try {
+            await api("/api/v1/auth/mfa/devices/revoke/", { method: "POST", body: JSON.stringify({ password: $("#mfa-disable-password").value }) });
+            toast("Dispositivos lembrados esquecidos.", "success"); loadMfaSettings();
           } catch (error) { toast(error.message, "error"); }
         });
       } else {
         box.innerHTML = `<p><strong>Autenticação em dois fatores desativada.</strong> <small>Além da senha, o login passa a pedir um código do seu aplicativo autenticador.</small></p>
+          <label>Senha atual<input type="password" id="mfa-setup-password" autocomplete="current-password"></label>
           <button type="button" class="outline-button" id="mfa-setup">Ativar dois fatores</button><div id="mfa-setup-area"></div>`;
         $("#mfa-setup").addEventListener("click", async () => {
           try {
-            const setup = await api("/api/v1/auth/mfa/setup/", { method: "POST" });
+            const setup = await api("/api/v1/auth/mfa/setup/", { method: "POST", body: JSON.stringify({ password: $("#mfa-setup-password").value }) });
             $("#mfa-setup-area").innerHTML = `<p><small>Escaneie o QR Code no aplicativo autenticador ou digite a chave manualmente:</small></p>
               <div class="qr-wrap">${setup.qr_svg}</div><div class="pix-code">${escapeHtml(setup.secret)}</div>
               <label>Código de 6 dígitos<input id="mfa-confirm-code" autocomplete="one-time-code" inputmode="numeric" placeholder="000000"></label>

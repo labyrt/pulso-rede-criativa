@@ -15,7 +15,10 @@
                 <form id="login-form" class="stack-form">
                     <label>E-mail ou usuário<input name="identifier" autocomplete="username" required placeholder="voce@exemplo.com"></label>
                     <label>Senha<input type="password" name="password" autocomplete="current-password" required placeholder="••••••••••"></label>
-                    <label id="mfa-code-field" hidden>Código do aplicativo autenticador <small>ou código de recuperação</small><input name="mfa_code" autocomplete="one-time-code" inputmode="numeric" placeholder="000000"></label>
+                    <div id="mfa-code-field" hidden>
+                        <label>Código do aplicativo autenticador <small>ou código de recuperação</small><input name="mfa_code" autocomplete="one-time-code" inputmode="numeric" placeholder="000000"></label>
+                        <label><span><input type="checkbox" name="remember_device"> Lembrar este dispositivo por 30 dias <small>(pula só o código, nunca a senha)</small></span></label>
+                    </div>
                     <button class="button button--ink button--large" type="submit">Entrar <span>↗</span></button>
                 </form>
                 <p class="auth-switch">Ainda não tem espaço? <a href="/criar-conta/">Crie sua conta</a></p>
