@@ -220,3 +220,23 @@ Produção: **https://pulso-rede-criativa.onrender.com**.
 ---
 
 Desenvolvido por **Lucy Mazzini (Labyrt)** como projeto final de Python — EBAC.
+
+## Autenticação em dois fatores (MFA)
+
+Cada pessoa pode ativar, opcionalmente, a autenticação em dois fatores com
+aplicativo autenticador (TOTP) em **Editar perfil → Segurança da conta**. Ao
+ativar, a PULSO mostra um QR Code e dez códigos de recuperação de uso único
+(guarde-os em local seguro; eles aparecem uma única vez). Com o MFA ativo, o
+login com senha e o login social pedem o código de 6 dígitos além da primeira
+etapa. Para desativar, é preciso informar a senha e um código válido.
+
+Na mesma tela dá para gerar um novo conjunto de códigos de recuperação (os
+antigos param de funcionar na hora) e esquecer os dispositivos lembrados. No
+login, a opção "Lembrar este dispositivo por 30 dias" pula só o código nas
+próximas entradas naquele navegador — a senha continua sendo pedida sempre.
+Dispositivos lembrados são revogados ao desativar o MFA, trocar a senha ou
+pelo botão "Esquecer dispositivos lembrados". Se a pessoa perder o aplicativo
+autenticador e os códigos de recuperação, a recuperação assistida é feita pela
+operação com `python manage.py reset_mfa <usuário>` (após verificar a
+identidade fora do sistema); `python manage.py cleanup_mfa` faz a limpeza
+periódica de registros vencidos.

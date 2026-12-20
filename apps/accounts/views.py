@@ -1,4 +1,12 @@
+from datetime import timedelta
+from io import BytesIO
+
+import qrcode
+import qrcode.image.svg
+from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
+from django.db import transaction
+from django.utils import timezone
 from django.db.models import Q
 from django.http import Http404
 from django.utils.decorators import method_decorator
@@ -12,7 +20,8 @@ from apps.social.models import Notification
 from apps.webapp.throttles import AuthRateThrottle
 
 from .media_serializers import ProfileMediaUpdateSerializer
-from .models import Block, Follow, Profile, User
+from . import mfa as mfa_lib
+from .models import Block, Follow, MfaCredential, MfaRecoveryCode, MfaTrustedDevice, Profile, User
 from .serializers import ProfileUpdateSerializer, PublicProfileSerializer, RegisterSerializer, UserSummarySerializer
 
 
@@ -66,8 +75,38 @@ class LoginView(APIView):
         user = authenticate(request, username=username, password=password)
         if not user or not user.is_active:
             return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
+        credential = active_mfa_credential(user)
+        remember_token = None
+        if credential is not None:
+            code = str(request.data.get("mfa_code", "")).strip()
+            trusted = None
+            if not code:
+                trusted = mfa_lib.trusted_device_for(
+                    user, request.COOKIES.get(mfa_lib.TRUSTED_DEVICE_COOKIE)
+                )
+            if not code and trusted is None:
+                return Response(
+                    {"detail": "Informe o código do aplicativo autenticador.", "mfa_required": True},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+            if trusted is not None:
+                mfa_lib.record_security_event(user, "mfa_trusted_device_login", request)
+            elif not verify_mfa_code(credential, code, request=request):
+                return Response(
+                    {"detail": "Código de verificação inválido.", "mfa_required": True},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            elif truthy(request.data.get("remember_device")):
+                remember_token = mfa_lib.create_trusted_device(credential)
+                mfa_lib.record_security_event(user, "mfa_trusted_device_created", request)
         login(request, user)
-        return Response(PublicProfileSerializer(user.profile, context={"request": request}).data)
+        if credential is not None:
+            request.session[mfa_lib.SESSION_VERIFIED_KEY] = user.pk
+        cache_mfa_session_state(request, user, active=credential is not None)
+        response = Response(PublicProfileSerializer(user.profile, context={"request": request}).data)
+        if remember_token:
+            set_trusted_device_cookie(request, response, remember_token)
+        return response
 
 
 class TokenLoginView(APIView):
@@ -209,3 +248,364 @@ class BlockView(APIView):
         else:
             block.delete()
         return Response({"blocked": created})
+
+
+def active_mfa_credential(user):
+    return MfaCredential.objects.filter(user=user, is_active=True).first()
+
+
+def truthy(value):
+    return value is True or str(value).strip().lower() in {"1", "true", "on", "yes", "sim"}
+
+
+def cache_mfa_session_state(request, user, *, active):
+    """Cache the MFA-active answer in the session for the middleware gate."""
+    import time as _time
+
+    request.session[mfa_lib.SESSION_STATE_KEY] = {
+        "user_id": user.pk,
+        "active": bool(active),
+        "checked_at": int(_time.time()),
+    }
+
+
+def set_trusted_device_cookie(request, response, raw_token):
+    response.set_cookie(
+        mfa_lib.TRUSTED_DEVICE_COOKIE,
+        raw_token,
+        max_age=mfa_lib.TRUSTED_DEVICE_DAYS * 24 * 60 * 60,
+        httponly=True,
+        secure=not settings.DEBUG,
+        samesite="Lax",
+        path="/",
+    )
+
+
+def clear_trusted_device_cookie(response):
+    response.delete_cookie(mfa_lib.TRUSTED_DEVICE_COOKIE, path="/", samesite="Lax")
+
+
+def _register_mfa_failure(credential, now):
+    credential.failed_attempts += 1
+    locked = credential.failed_attempts >= mfa_lib.MAX_FAILED_ATTEMPTS
+    if locked:
+        credential.locked_until = now + timedelta(seconds=mfa_lib.LOCKOUT_SECONDS)
+        credential.failed_attempts = 0
+    return locked
+
+
+def verify_mfa_code(credential, code, request=None):
+    """Verify a TOTP or single-use recovery code, with lockout on failures.
+
+    Runs under a row lock so concurrent requests cannot replay a code or
+    race past the lockout counter; recovery codes are consumed with a
+    conditional update for the same reason.
+    """
+    now = timezone.now()
+    with transaction.atomic():
+        locked_credential = (
+            MfaCredential.objects.select_for_update().filter(pk=credential.pk).first()
+        )
+        if locked_credential is None or not locked_credential.is_active:
+            return False
+        credential = locked_credential
+        if credential.locked_until and credential.locked_until > now:
+            mfa_lib.record_security_event(credential.user, "mfa_verify_locked", request)
+            return False
+        counter = mfa_lib.verify_totp(
+            credential.secret, code, last_used_counter=credential.last_used_counter
+        )
+        ok = counter is not None
+        used_recovery = False
+        if ok:
+            credential.last_used_counter = counter
+        else:
+            consumed = credential.recovery_codes.filter(
+                code_hash=mfa_lib.hash_recovery_code(credential.user_id, code),
+                used_at__isnull=True,
+            ).update(used_at=now)
+            ok = consumed == 1
+            used_recovery = ok
+        locked_now = False
+        if ok:
+            credential.failed_attempts = 0
+            credential.locked_until = None
+        else:
+            locked_now = _register_mfa_failure(credential, now)
+        credential.save(
+            update_fields=["last_used_counter", "failed_attempts", "locked_until", "updated_at"]
+        )
+    if ok:
+        mfa_lib.record_security_event(
+            credential.user,
+            "mfa_recovery_code_used" if used_recovery else "mfa_verify_success",
+            request,
+        )
+    else:
+        mfa_lib.record_security_event(credential.user, "mfa_verify_failure", request)
+        if locked_now:
+            mfa_lib.record_security_event(credential.user, "mfa_locked_out", request)
+    return ok
+
+
+def require_password_and_code(request, credential):
+    """Gate for sensitive MFA operations. Returns an error Response or None.
+
+    Wrong passwords also count toward the MFA lockout so a hijacked session
+    cannot brute-force either factor through these endpoints.
+    """
+    if credential.locked_until and credential.locked_until > timezone.now():
+        return Response(
+            {"detail": "Muitas tentativas. Aguarde alguns minutos e tente novamente."},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    if request.user.has_usable_password() and not request.user.check_password(
+        str(request.data.get("password", ""))
+    ):
+        with transaction.atomic():
+            locked_credential = (
+                MfaCredential.objects.select_for_update().filter(pk=credential.pk).first()
+            )
+            if locked_credential is not None:
+                _register_mfa_failure(locked_credential, timezone.now())
+                locked_credential.save(
+                    update_fields=["failed_attempts", "locked_until", "updated_at"]
+                )
+        mfa_lib.record_security_event(request.user, "mfa_sensitive_wrong_password", request)
+        return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
+    if not verify_mfa_code(credential, str(request.data.get("code", "")), request=request):
+        return Response(
+            {"detail": "Código de verificação inválido."}, status=status.HTTP_400_BAD_REQUEST
+        )
+    return None
+
+
+def issue_recovery_codes(credential, user):
+    codes = mfa_lib.generate_recovery_codes()
+    MfaRecoveryCode.objects.bulk_create(
+        [
+            MfaRecoveryCode(
+                credential=credential,
+                code_hash=mfa_lib.hash_recovery_code(user.pk, code),
+            )
+            for code in codes
+        ]
+    )
+    return codes
+
+
+def mfa_status_payload(request):
+    credential = MfaCredential.objects.filter(user=request.user).first()
+    return {
+        "enabled": bool(credential and credential.is_active),
+        "pending": bool(credential and not credential.is_active),
+        "recovery_codes_remaining": (
+            credential.recovery_codes.filter(used_at__isnull=True).count()
+            if credential and credential.is_active
+            else 0
+        ),
+        "trusted_devices": (
+            credential.trusted_devices.filter(expires_at__gt=timezone.now()).count()
+            if credential and credential.is_active
+            else 0
+        ),
+        "pending_verification": bool(
+            credential
+            and credential.is_active
+            and request.session.get(mfa_lib.SESSION_VERIFIED_KEY) != request.user.pk
+        ),
+    }
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaStatusView(APIView):
+    def get(self, request):
+        return Response(mfa_status_payload(request))
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaSetupView(APIView):
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = MfaCredential.objects.filter(user=request.user).first()
+        if credential and credential.is_active:
+            return Response({"detail": "O MFA já está ativo nesta conta."}, status=status.HTTP_400_BAD_REQUEST)
+        # A hijacked session must not be able to enrol its own authenticator.
+        if request.user.has_usable_password() and not request.user.check_password(
+            str(request.data.get("password", ""))
+        ):
+            mfa_lib.record_security_event(request.user, "mfa_setup_wrong_password", request)
+            return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
+        secret = mfa_lib.generate_secret()
+        if credential is None:
+            credential = MfaCredential(user=request.user)
+        credential.set_secret(secret)
+        credential.is_active = False
+        credential.confirmed_at = None
+        credential.last_used_counter = -1
+        credential.failed_attempts = 0
+        credential.locked_until = None
+        credential.setup_expires_at = timezone.now() + timedelta(
+            seconds=mfa_lib.SETUP_TTL_SECONDS
+        )
+        credential.save()
+        credential.recovery_codes.all().delete()
+        credential.trusted_devices.all().delete()
+        mfa_lib.record_security_event(request.user, "mfa_setup_started", request)
+        uri = mfa_lib.provisioning_uri(secret, request.user.username)
+        buffer = BytesIO()
+        qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(buffer)
+        return Response(
+            {
+                "otpauth_url": uri,
+                "secret": secret,
+                "qr_svg": buffer.getvalue().decode(),
+            }
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaConfirmView(APIView):
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = MfaCredential.objects.filter(user=request.user, is_active=False).first()
+        if credential is None:
+            return Response({"detail": "Nenhuma configuração de MFA pendente."}, status=status.HTTP_400_BAD_REQUEST)
+        now = timezone.now()
+        if credential.setup_expires_at and credential.setup_expires_at <= now:
+            credential.delete()
+            mfa_lib.record_security_event(request.user, "mfa_setup_expired", request)
+            return Response(
+                {"detail": "A configuração expirou. Comece a ativação novamente."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if credential.locked_until and credential.locked_until > now:
+            return Response(
+                {"detail": "Muitas tentativas. Aguarde alguns minutos e tente novamente."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        counter = mfa_lib.verify_totp(
+            credential.secret,
+            str(request.data.get("code", "")),
+            last_used_counter=credential.last_used_counter,
+        )
+        if counter is None:
+            with transaction.atomic():
+                locked_credential = (
+                    MfaCredential.objects.select_for_update().filter(pk=credential.pk).first()
+                )
+                if locked_credential is not None:
+                    _register_mfa_failure(locked_credential, now)
+                    locked_credential.save(
+                        update_fields=["failed_attempts", "locked_until", "updated_at"]
+                    )
+            mfa_lib.record_security_event(request.user, "mfa_confirm_failure", request)
+            return Response({"detail": "Código de verificação inválido."}, status=status.HTTP_400_BAD_REQUEST)
+        credential.is_active = True
+        credential.confirmed_at = now
+        credential.last_used_counter = counter
+        credential.failed_attempts = 0
+        credential.locked_until = None
+        credential.setup_expires_at = None
+        credential.save()
+        codes = issue_recovery_codes(credential, request.user)
+        # Tokens issued before MFA must not become a way around it.
+        Token.objects.filter(user=request.user).delete()
+        request.session[mfa_lib.SESSION_VERIFIED_KEY] = request.user.pk
+        cache_mfa_session_state(request, request.user, active=True)
+        mfa_lib.record_security_event(request.user, "mfa_enabled", request)
+        payload = mfa_status_payload(request)
+        payload["recovery_codes"] = codes
+        return Response(payload)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaVerifyView(APIView):
+    """Second step for sessions created by social/native/allauth login."""
+
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = active_mfa_credential(request.user)
+        if credential is None:
+            return Response(mfa_status_payload(request))
+        if not verify_mfa_code(credential, str(request.data.get("code", "")), request=request):
+            return Response(
+                {"detail": "Código de verificação inválido.", "mfa_required": True},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        request.session[mfa_lib.SESSION_VERIFIED_KEY] = request.user.pk
+        cache_mfa_session_state(request, request.user, active=True)
+        response = Response(mfa_status_payload(request))
+        if truthy(request.data.get("remember_device")):
+            raw = mfa_lib.create_trusted_device(credential)
+            mfa_lib.record_security_event(request.user, "mfa_trusted_device_created", request)
+            set_trusted_device_cookie(request, response, raw)
+        return response
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaDisableView(APIView):
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = active_mfa_credential(request.user)
+        if credential is None:
+            return Response({"detail": "O MFA não está ativo nesta conta."}, status=status.HTTP_400_BAD_REQUEST)
+        error = require_password_and_code(request, credential)
+        if error is not None:
+            return error
+        credential.delete()  # cascades to recovery codes and trusted devices
+        Token.objects.filter(user=request.user).delete()
+        request.session.pop(mfa_lib.SESSION_VERIFIED_KEY, None)
+        cache_mfa_session_state(request, request.user, active=False)
+        mfa_lib.record_security_event(request.user, "mfa_disabled", request)
+        response = Response(mfa_status_payload(request))
+        clear_trusted_device_cookie(response)
+        return response
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaRecoveryRegenerateView(APIView):
+    """Replace all recovery codes; the old set stops working immediately."""
+
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = active_mfa_credential(request.user)
+        if credential is None:
+            return Response({"detail": "O MFA não está ativo nesta conta."}, status=status.HTTP_400_BAD_REQUEST)
+        error = require_password_and_code(request, credential)
+        if error is not None:
+            return error
+        with transaction.atomic():
+            credential.recovery_codes.all().delete()
+            codes = issue_recovery_codes(credential, request.user)
+        mfa_lib.record_security_event(request.user, "mfa_recovery_codes_regenerated", request)
+        payload = mfa_status_payload(request)
+        payload["recovery_codes"] = codes
+        return Response(payload)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaTrustedDevicesRevokeView(APIView):
+    """Forget every remembered device (requires the current password)."""
+
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = active_mfa_credential(request.user)
+        if credential is None:
+            return Response({"detail": "O MFA não está ativo nesta conta."}, status=status.HTTP_400_BAD_REQUEST)
+        if request.user.has_usable_password() and not request.user.check_password(
+            str(request.data.get("password", ""))
+        ):
+            mfa_lib.record_security_event(request.user, "mfa_sensitive_wrong_password", request)
+            return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
+        deleted, _ = credential.trusted_devices.all().delete()
+        mfa_lib.record_security_event(request.user, "mfa_trusted_devices_revoked", request)
+        response = Response({**mfa_status_payload(request), "revoked": deleted})
+        clear_trusted_device_cookie(response)
+        return response
