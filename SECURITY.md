@@ -7,6 +7,7 @@ Não abra uma issue pública para vulnerabilidades. Envie um relato privado ao m
 ## Modelo de proteção
 
 - Senhas usam Argon2 como algoritmo preferencial.
+- MFA opcional (TOTP, aplicativo autenticador) por usuário: o segredo é cifrado em repouso com Fernet, códigos de recuperação de uso único são guardados só como hash, códigos TOTP não podem ser reutilizados e tentativas erradas repetidas bloqueiam a verificação temporariamente. Login com senha, login social e handoff nativo passam pela verificação quando o MFA está ativo; tokens de API existentes são revogados ao ativar ou desativar o MFA, e um token de API deve ser tratado como credencial equivalente a uma sessão verificada.
 - Sessões usam cookies `HttpOnly`, `SameSite=Lax` e `Secure` em produção.
 - Toda mutação feita pelo navegador exige CSRF.
 - API tem throttling distinto para autenticação, publicação e IA.

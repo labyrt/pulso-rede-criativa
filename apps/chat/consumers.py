@@ -4,6 +4,9 @@ from time import monotonic
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
+from apps.accounts import mfa as mfa_lib
+from apps.accounts.models import MfaCredential
+
 from .models import Conversation
 from .services import ChatPolicyError, create_message
 
@@ -13,12 +16,20 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
         self.conversation_id = self.scope["url_route"]["kwargs"]["conversation_id"]
         self.room_group_name = f"conversation_{self.conversation_id}"
         user = self.scope["user"]
-        if not user.is_authenticated or not await self._is_participant(user.id):
+        if not user.is_authenticated or not await self._mfa_verified(user) or not await self._is_participant(user.id):
             await self.close(code=4403)
             return
         self.message_times = deque()
         await self.channel_layer.group_add(self.room_group_name, self.channel_name)
         await self.accept()
+
+    async def _mfa_verified(self, user):
+        session = self.scope.get("session") or {}
+        if session.get(mfa_lib.SESSION_VERIFIED_KEY) == user.id:
+            return True
+        return not await database_sync_to_async(
+            lambda: MfaCredential.objects.filter(user_id=user.id, is_active=True).exists()
+        )()
 
     async def disconnect(self, close_code):
         if hasattr(self, "room_group_name"):

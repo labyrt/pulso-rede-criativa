@@ -117,3 +117,40 @@ class Block(models.Model):
             models.UniqueConstraint(fields=["blocker", "blocked"], name="unique_block"),
             models.CheckConstraint(condition=~Q(blocker=F("blocked")), name="no_self_block"),
         ]
+
+
+class MfaCredential(models.Model):
+    """Optional TOTP second factor. The secret is Fernet-encrypted at rest."""
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="mfa_credential")
+    secret_ciphertext = models.TextField()
+    is_active = models.BooleanField(default=False, db_index=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    last_used_counter = models.BigIntegerField(default=-1)
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def secret(self):
+        return decrypt_text(self.secret_ciphertext)
+
+    def set_secret(self, value):
+        self.secret_ciphertext = encrypt_text(value)
+
+    def __str__(self):
+        state = "ativo" if self.is_active else "pendente"
+        return f"MFA {state} de @{self.user.username}"
+
+
+class MfaRecoveryCode(models.Model):
+    """Single-use recovery code, stored only as a keyed hash."""
+
+    credential = models.ForeignKey(MfaCredential, on_delete=models.CASCADE, related_name="recovery_codes")
+    code_hash = models.CharField(max_length=64, unique=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]

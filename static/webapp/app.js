@@ -41,7 +41,10 @@
         return "";
       };
       const message = firstMessage(details) || "Não foi possível concluir.";
-      throw new Error(message);
+      const error = new Error(message);
+      error.data = details;
+      error.status = response.status;
+      throw error;
     }
     return data;
   }
@@ -117,6 +120,21 @@
   async function initAuth() {
     const loginForm = $("#login-form");
     const registerForm = $("#register-form");
+    let pendingMfaSession = false;
+    if (loginForm) {
+      // Social/native login may have created a session that still owes a code.
+      try {
+        const status = await api("/api/v1/auth/mfa/status/");
+        if (status.pending_verification) {
+          pendingMfaSession = true;
+          $("#mfa-code-field").hidden = false;
+          loginForm.elements.identifier.required = false;
+          loginForm.elements.password.required = false;
+          loginForm.elements.mfa_code.focus();
+          renderError(new Error("Falta um passo: informe o código do seu aplicativo autenticador."));
+        }
+      } catch (_) { /* not signed in: normal password login */ }
+    }
     for (const form of [loginForm, registerForm].filter(Boolean)) {
       form.addEventListener("submit", async event => {
         event.preventDefault();
@@ -124,9 +142,17 @@
         button.disabled = true;
         button.textContent = "Entrando no pulso...";
         try {
-          await api(form === loginForm ? "/api/v1/auth/login/" : "/api/v1/auth/register/", { method: "POST", body: JSON.stringify(serialize(form)) });
+          if (form === loginForm && pendingMfaSession) {
+            await api("/api/v1/auth/mfa/verify/", { method: "POST", body: JSON.stringify({ code: form.elements.mfa_code.value.trim() }) });
+          } else {
+            await api(form === loginForm ? "/api/v1/auth/login/" : "/api/v1/auth/register/", { method: "POST", body: JSON.stringify(serialize(form)) });
+          }
           window.location.assign("/app/");
         } catch (error) {
+          if (form === loginForm && error.data?.mfa_required) {
+            $("#mfa-code-field").hidden = false;
+            form.elements.mfa_code.focus();
+          }
           renderError(error);
           button.disabled = false;
           button.innerHTML = form === loginForm ? "Entrar <span>↗</span>" : "Criar meu espaço <span>↗</span>";
@@ -430,11 +456,54 @@
       <div class="divider">Apoio direto por Pix <small>— a chave é cifrada no banco</small></div>
       <label>Tipo de chave<select name="pix_key_type"><option value="">Não alterar</option>${[["cpf","CPF"],["email","E-mail"],["phone","Celular"],["random","Aleatória"]].map(([v,l])=>`<option value="${v}" ${p.pix_key_type===v?"selected":""}>${l}</option>`).join("")}</select></label><label>Chave Pix<input name="pix_key" placeholder="Só preencha para alterar"></label>
       <label>Nome do recebedor<input name="pix_receiver_name" maxlength="25" value="${escapeHtml(p.pix_receiver_name || "")}" placeholder="Como consta no Pix"></label><label>Cidade<input name="pix_city" maxlength="15" value="${escapeHtml(p.pix_city || "")}" placeholder="Sua cidade"></label>
+      <div class="divider">Segurança da conta</div>
+      <div class="wide" id="mfa-settings"><small>Verificando a autenticação em dois fatores…</small></div>
       <label class="wide"><span><input type="checkbox" name="is_available_for_work" ${p.is_available_for_work ? "checked" : ""}> Disponível para trabalhos</span></label>
     </div><p class="form-error modal-error" role="alert"></p></div><footer class="modal-footer"><span class="privacy-note">Foto e capa são alteradas pelos lápis do perfil.</span><button class="button button--ink" type="submit" data-submit-label="Salvar alterações">Salvar alterações</button></footer>`;
   }
 
-  function openProfileEditor() { const form=$("#profile-form"); form.innerHTML=profileForm(); $("#profile-modal").showModal(); }
+  function openProfileEditor() { const form=$("#profile-form"); form.innerHTML=profileForm(); $("#profile-modal").showModal(); loadMfaSettings(); }
+
+  async function loadMfaSettings() {
+    const box = $("#mfa-settings");
+    if (!box) return;
+    try {
+      const status = await api("/api/v1/auth/mfa/status/");
+      if (status.enabled) {
+        box.innerHTML = `<p><strong>Autenticação em dois fatores ativa.</strong> <small>${status.recovery_codes_remaining} código(s) de recuperação restante(s).</small></p>
+          <label>Senha atual<input type="password" id="mfa-disable-password" autocomplete="current-password"></label>
+          <label>Código do aplicativo <small>ou de recuperação</small><input id="mfa-disable-code" autocomplete="one-time-code" placeholder="000000"></label>
+          <button type="button" class="outline-button" id="mfa-disable">Desativar dois fatores</button>`;
+        $("#mfa-disable").addEventListener("click", async () => {
+          try {
+            await api("/api/v1/auth/mfa/disable/", { method: "POST", body: JSON.stringify({ password: $("#mfa-disable-password").value, code: $("#mfa-disable-code").value.trim() }) });
+            toast("Dois fatores desativado.", "success"); loadMfaSettings();
+          } catch (error) { toast(error.message, "error"); }
+        });
+      } else {
+        box.innerHTML = `<p><strong>Autenticação em dois fatores desativada.</strong> <small>Além da senha, o login passa a pedir um código do seu aplicativo autenticador.</small></p>
+          <button type="button" class="outline-button" id="mfa-setup">Ativar dois fatores</button><div id="mfa-setup-area"></div>`;
+        $("#mfa-setup").addEventListener("click", async () => {
+          try {
+            const setup = await api("/api/v1/auth/mfa/setup/", { method: "POST" });
+            $("#mfa-setup-area").innerHTML = `<p><small>Escaneie o QR Code no aplicativo autenticador ou digite a chave manualmente:</small></p>
+              <div class="qr-wrap">${setup.qr_svg}</div><div class="pix-code">${escapeHtml(setup.secret)}</div>
+              <label>Código de 6 dígitos<input id="mfa-confirm-code" autocomplete="one-time-code" inputmode="numeric" placeholder="000000"></label>
+              <button type="button" class="button button--ink" id="mfa-confirm">Confirmar ativação</button>`;
+            $("#mfa-confirm").addEventListener("click", async () => {
+              try {
+                const result = await api("/api/v1/auth/mfa/confirm/", { method: "POST", body: JSON.stringify({ code: $("#mfa-confirm-code").value.trim() }) });
+                box.innerHTML = `<p><strong>Dois fatores ativado.</strong> <small>Guarde os códigos de recuperação abaixo em um lugar seguro. Eles aparecem uma única vez e cada um funciona uma vez só.</small></p>
+                  <div class="pix-code">${result.recovery_codes.map(escapeHtml).join("<br>")}</div>
+                  <button type="button" class="outline-button" id="mfa-done">Já guardei os códigos</button>`;
+                $("#mfa-done").addEventListener("click", loadMfaSettings);
+              } catch (error) { toast(error.message, "error"); }
+            });
+          } catch (error) { toast(error.message, "error"); }
+        });
+      }
+    } catch (_) { box.innerHTML = "<small>Não foi possível verificar o dois fatores agora.</small>"; }
+  }
 
   async function submitProfile(event) {
     event.preventDefault();

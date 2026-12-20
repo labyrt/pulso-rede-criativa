@@ -1,4 +1,10 @@
+from datetime import timedelta
+from io import BytesIO
+
+import qrcode
+import qrcode.image.svg
 from django.contrib.auth import authenticate, login, logout
+from django.utils import timezone
 from django.db.models import Q
 from django.http import Http404
 from django.utils.decorators import method_decorator
@@ -12,7 +18,8 @@ from apps.social.models import Notification
 from apps.webapp.throttles import AuthRateThrottle
 
 from .media_serializers import ProfileMediaUpdateSerializer
-from .models import Block, Follow, Profile, User
+from . import mfa as mfa_lib
+from .models import Block, Follow, MfaCredential, MfaRecoveryCode, Profile, User
 from .serializers import ProfileUpdateSerializer, PublicProfileSerializer, RegisterSerializer, UserSummarySerializer
 
 
@@ -66,7 +73,22 @@ class LoginView(APIView):
         user = authenticate(request, username=username, password=password)
         if not user or not user.is_active:
             return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
+        credential = active_mfa_credential(user)
+        if credential is not None:
+            code = str(request.data.get("mfa_code", "")).strip()
+            if not code:
+                return Response(
+                    {"detail": "Informe o código do aplicativo autenticador.", "mfa_required": True},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+            if not verify_mfa_code(credential, code):
+                return Response(
+                    {"detail": "Código de verificação inválido.", "mfa_required": True},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         login(request, user)
+        if credential is not None:
+            request.session[mfa_lib.SESSION_VERIFIED_KEY] = user.pk
         return Response(PublicProfileSerializer(user.profile, context={"request": request}).data)
 
 
@@ -209,3 +231,171 @@ class BlockView(APIView):
         else:
             block.delete()
         return Response({"blocked": created})
+
+
+def active_mfa_credential(user):
+    credential = MfaCredential.objects.filter(user=user, is_active=True).first()
+    return credential
+
+
+def verify_mfa_code(credential, code):
+    """Verify a TOTP or single-use recovery code, with lockout on failures."""
+    now = timezone.now()
+    if credential.locked_until and credential.locked_until > now:
+        return False
+    counter = mfa_lib.verify_totp(
+        credential.secret, code, last_used_counter=credential.last_used_counter
+    )
+    ok = counter is not None
+    if ok:
+        credential.last_used_counter = counter
+    else:
+        recovery = credential.recovery_codes.filter(
+            code_hash=mfa_lib.hash_recovery_code(credential.user_id, code),
+            used_at__isnull=True,
+        ).first()
+        if recovery is not None:
+            recovery.used_at = now
+            recovery.save(update_fields=["used_at"])
+            ok = True
+    if ok:
+        credential.failed_attempts = 0
+        credential.locked_until = None
+    else:
+        credential.failed_attempts += 1
+        if credential.failed_attempts >= mfa_lib.MAX_FAILED_ATTEMPTS:
+            credential.locked_until = now + timedelta(seconds=mfa_lib.LOCKOUT_SECONDS)
+            credential.failed_attempts = 0
+    credential.save(update_fields=["last_used_counter", "failed_attempts", "locked_until", "updated_at"])
+    return ok
+
+
+def mfa_status_payload(request):
+    credential = MfaCredential.objects.filter(user=request.user).first()
+    return {
+        "enabled": bool(credential and credential.is_active),
+        "pending": bool(credential and not credential.is_active),
+        "recovery_codes_remaining": (
+            credential.recovery_codes.filter(used_at__isnull=True).count()
+            if credential and credential.is_active
+            else 0
+        ),
+        "pending_verification": bool(
+            credential
+            and credential.is_active
+            and request.session.get(mfa_lib.SESSION_VERIFIED_KEY) != request.user.pk
+        ),
+    }
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaStatusView(APIView):
+    def get(self, request):
+        return Response(mfa_status_payload(request))
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaSetupView(APIView):
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = MfaCredential.objects.filter(user=request.user).first()
+        if credential and credential.is_active:
+            return Response({"detail": "O MFA já está ativo nesta conta."}, status=status.HTTP_400_BAD_REQUEST)
+        secret = mfa_lib.generate_secret()
+        if credential is None:
+            credential = MfaCredential(user=request.user)
+        credential.set_secret(secret)
+        credential.is_active = False
+        credential.confirmed_at = None
+        credential.last_used_counter = -1
+        credential.failed_attempts = 0
+        credential.locked_until = None
+        credential.save()
+        credential.recovery_codes.all().delete()
+        uri = mfa_lib.provisioning_uri(secret, request.user.username)
+        buffer = BytesIO()
+        qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(buffer)
+        return Response(
+            {
+                "otpauth_url": uri,
+                "secret": secret,
+                "qr_svg": buffer.getvalue().decode(),
+            }
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaConfirmView(APIView):
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = MfaCredential.objects.filter(user=request.user, is_active=False).first()
+        if credential is None:
+            return Response({"detail": "Nenhuma configuração de MFA pendente."}, status=status.HTTP_400_BAD_REQUEST)
+        counter = mfa_lib.verify_totp(
+            credential.secret,
+            str(request.data.get("code", "")),
+            last_used_counter=credential.last_used_counter,
+        )
+        if counter is None:
+            return Response({"detail": "Código de verificação inválido."}, status=status.HTTP_400_BAD_REQUEST)
+        credential.is_active = True
+        credential.confirmed_at = timezone.now()
+        credential.last_used_counter = counter
+        credential.failed_attempts = 0
+        credential.locked_until = None
+        credential.save()
+        codes = mfa_lib.generate_recovery_codes()
+        MfaRecoveryCode.objects.bulk_create(
+            [
+                MfaRecoveryCode(
+                    credential=credential,
+                    code_hash=mfa_lib.hash_recovery_code(request.user.pk, code),
+                )
+                for code in codes
+            ]
+        )
+        # Tokens issued before MFA must not become a way around it.
+        Token.objects.filter(user=request.user).delete()
+        request.session[mfa_lib.SESSION_VERIFIED_KEY] = request.user.pk
+        payload = mfa_status_payload(request)
+        payload["recovery_codes"] = codes
+        return Response(payload)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaVerifyView(APIView):
+    """Second step for sessions created by social/native/allauth login."""
+
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = active_mfa_credential(request.user)
+        if credential is None:
+            return Response(mfa_status_payload(request))
+        if not verify_mfa_code(credential, str(request.data.get("code", ""))):
+            return Response(
+                {"detail": "Código de verificação inválido.", "mfa_required": True},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        request.session[mfa_lib.SESSION_VERIFIED_KEY] = request.user.pk
+        return Response(mfa_status_payload(request))
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class MfaDisableView(APIView):
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        credential = active_mfa_credential(request.user)
+        if credential is None:
+            return Response({"detail": "O MFA não está ativo nesta conta."}, status=status.HTTP_400_BAD_REQUEST)
+        if not request.user.check_password(str(request.data.get("password", ""))):
+            return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
+        if not verify_mfa_code(credential, str(request.data.get("code", ""))):
+            return Response({"detail": "Código de verificação inválido."}, status=status.HTTP_400_BAD_REQUEST)
+        credential.delete()
+        Token.objects.filter(user=request.user).delete()
+        request.session.pop(mfa_lib.SESSION_VERIFIED_KEY, None)
+        return Response(mfa_status_payload(request))

@@ -220,3 +220,12 @@ Produção: **https://pulso-rede-criativa.onrender.com**.
 ---
 
 Desenvolvido por **Lucy Mazzini (Labyrt)** como projeto final de Python — EBAC.
+
+## Autenticação em dois fatores (MFA)
+
+Cada pessoa pode ativar, opcionalmente, a autenticação em dois fatores com
+aplicativo autenticador (TOTP) em **Editar perfil → Segurança da conta**. Ao
+ativar, a PULSO mostra um QR Code e dez códigos de recuperação de uso único
+(guarde-os em local seguro; eles aparecem uma única vez). Com o MFA ativo, o
+login com senha e o login social pedem o código de 6 dígitos além da primeira
+etapa. Para desativar, é preciso informar a senha e um código válido.
