@@ -7,13 +7,14 @@ to deliver messages to authenticated conversation members.
 
 import base64
 import hashlib
+from functools import lru_cache
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 
 
-def _fernet() -> Fernet:
-    configured = settings.FIELD_ENCRYPTION_KEY.strip()
+@lru_cache(maxsize=4)
+def _fernet_for(configured: str, secret: str) -> Fernet:
     if configured:
         raw = configured.encode()
         try:
@@ -23,7 +24,7 @@ def _fernet() -> Fernet:
             # while Fernet expects a 32-byte URL-safe base64 value.
             key = base64.urlsafe_b64encode(hashlib.sha256(raw).digest())
     else:
-        digest = hashlib.sha256(settings.SECRET_KEY.encode()).digest()
+        digest = hashlib.sha256(secret.encode()).digest()
         key = base64.urlsafe_b64encode(digest)
     return Fernet(key)
 
@@ -41,3 +42,9 @@ def decrypt_text(value: str) -> str:
         return _fernet().decrypt(value.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError):
         return ""
+
+
+def _fernet() -> Fernet:
+    # Cached: building a Fernet per message dominated history rendering
+    # when decrypting a page of messages.
+    return _fernet_for(settings.FIELD_ENCRYPTION_KEY.strip(), settings.SECRET_KEY)

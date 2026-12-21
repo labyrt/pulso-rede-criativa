@@ -269,6 +269,8 @@
 
   async function decorateConversationMetadata(layout) {
     if (layout.dataset.chatMetadataRequested === "true") return;
+    const items = layout.querySelectorAll(".conversation-item[data-conversation]");
+    if (items.length && [...items].every(item => item.querySelector(".conversation-top time, .conversation-meta"))) return;
     layout.dataset.chatMetadataRequested = "true";
     try {
       const data = await requestJson("/api/v1/chat/conversations/?page_size=40");
@@ -306,7 +308,7 @@
   function addChatLoader(panel) {
     const stream = panel.querySelector("#message-stream");
     if (!stream || stream.children.length) return;
-    stream.innerHTML = '<div class="chat-loading" aria-live="polite"><i></i><span>Carregando mensagens...</span></div>';
+    stream.innerHTML = '<div class="chat-updating" aria-live="polite">Atualizando...</div>';
   }
 
   function enhanceConversationItems(layout) {

@@ -4,6 +4,7 @@ import logging
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.urls import NoReverseMatch, reverse
 
 from allauth.account.models import EmailAddress
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
@@ -74,12 +75,24 @@ class PulsoSocialAccountAdapter(DefaultSocialAccountAdapter):
             int(session_cookie_present),
             exception.__class__.__name__ if exception is not None else "none",
         )
+        # Mutate in place: allauth renders with this same dict.
+        context = extra_context if extra_context is not None else {}
+        context.setdefault("provider_id", provider_id)
+        context.setdefault(
+            "provider_label",
+            {"github": "GitHub", "google": "Google"}.get(provider_id, "provedor"),
+        )
+        if "retry_url" not in context:
+            try:
+                context["retry_url"] = reverse(f"{provider_id}_login")
+            except NoReverseMatch:
+                context["retry_url"] = ""
         return super().on_authentication_error(
             request,
             provider,
             error=error,
             exception=exception,
-            extra_context=extra_context,
+            extra_context=context,
         )
 
     def pre_social_login(self, request, sociallogin):

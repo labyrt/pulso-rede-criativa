@@ -55,3 +55,27 @@ class CallSessionSerializer(serializers.ModelSerializer):
         model = CallSession
         fields = ("id", "conversation", "caller", "kind", "status", "started_at", "ended_at")
         read_only_fields = ("caller", "status", "started_at", "ended_at")
+
+
+class MessageHistorySerializer(serializers.ModelSerializer):
+    """Lean payload for history pages.
+
+    The full sender summary (avatar, specialty, is_following) repeated on
+    every message roughly tripled the response size and cost an extra
+    follow-ids query per request; the chat UI only needs identity here.
+    """
+
+    sender = serializers.SerializerMethodField()
+    content = serializers.CharField(source="body", read_only=True)
+
+    class Meta:
+        model = Message
+        fields = ("id", "sender", "content", "created_at", "read_at")
+
+    def get_sender(self, obj):
+        sender = obj.sender
+        return {
+            "id": sender.pk,
+            "username": sender.username,
+            "display_name": sender.profile.name,
+        }

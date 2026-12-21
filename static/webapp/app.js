@@ -4,7 +4,7 @@
   const body = document.body;
   const section = body.dataset.section;
   const profileUsername = body.dataset.profile;
-  const state = { me: null, conversations: [], socket: null, peer: null, localStream: null, activeConversation: null };
+  const state = { me: null, conversations: [], socket: null, peer: null, localStream: null, activeConversation: null, messageCache: new Map(), renderedMessageIds: new Set(), socketQueue: [] };
   const previewUrls = new Map();
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -219,6 +219,15 @@
         }
       });
     }
+    // Um toque só: duplo clique no login social gerava dois fluxos OAuth
+    // e o state do primeiro invalidava o callback do segundo.
+    $$(".social-login-form").forEach(form => {
+      form.addEventListener("submit", () => {
+        $$(".social-login-button").forEach(button => { button.disabled = true; });
+        const own = $("button[type=submit]", form);
+        if (own) own.setAttribute("aria-busy", "true");
+      });
+    });
     for (const form of [loginForm, registerForm].filter(Boolean)) {
       form.addEventListener("input", event => {
         const slot = $(`[data-field-error="${event.target.name}"]`, form);
@@ -702,21 +711,143 @@
     try { await api("/api/v1/chat/conversations/", { method:"POST", body:JSON.stringify({ username }) }); window.location.assign("/mensagens/"); } catch (error) { toast(error.message,"error"); }
   }
 
+  const phoneIcon = '<svg class="pulso-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2A19.79 19.79 0 0 1 3.09 5.18 2 2 0 0 1 5.07 3h3a2 2 0 0 1 2 1.72c.12.9.33 1.78.62 2.63a2 2 0 0 1-.45 2.11L9 10.73a16 16 0 0 0 4.27 4.27l1.27-1.27a2 2 0 0 1 2.11-.45c.85.29 1.73.5 2.63.62A2 2 0 0 1 22 16.92z"/></svg>';
+  const videoIcon = '<svg class="pulso-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></svg>';
+  const sendIcon = '<svg class="pulso-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>';
+  const backIcon = '<svg class="pulso-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+
   async function loadMessages() {
-    const content=$("#page-content"); content.innerHTML='<div class="messages-layout"><aside class="conversation-list"><header><h1>Conversas</h1></header><div id="conversation-items"><div class="page-loader"><i></i></div></div></aside><section class="chat-panel" id="chat-panel"><div class="chat-placeholder"><div><div class="empty-orb">◫</div><h2>Conexões em movimento.</h2><p>Abra uma conversa para trocar ideias, áudio ou vídeo.</p></div></div></section></div>';
-    try { const data=await api("/api/v1/chat/conversations/?page_size=40"); state.conversations=data.results||data; renderConversations(); if (state.conversations[0]) openConversation(state.conversations[0].id); } catch(error){$("#conversation-items").innerHTML=`<p>${escapeHtml(error.message)}</p>`}
+    const content=$("#page-content");
+    content.innerHTML='<div class="messages-layout"><aside class="conversation-list"><header><h1>Conversas</h1><p class="conversation-list-sub">Suas conexões em movimento</p></header><div id="conversation-items"><div class="chat-skeleton" aria-live="polite"><span></span><span></span><span></span></div></div></aside><section class="chat-panel" id="chat-panel"><div class="chat-placeholder"><div><img class="chat-placeholder-logo" src="/static/webapp/icons/pulso-192.png" alt="" width="64" height="64"><h2>Conexões em movimento.</h2><p>Abra uma conversa para trocar ideias, áudio ou vídeo.</p></div></div></section></div>';
+    try {
+      const data=await api("/api/v1/chat/conversations/?page_size=30");
+      state.conversations=data.results||data;
+      renderConversations();
+      // No mobile a pessoa escolhe a conversa; abrir a primeira sozinho
+      // custava um histórico inteiro e brigava com a lista.
+      if (state.conversations[0] && window.matchMedia("(min-width: 921px)").matches) openConversation(state.conversations[0].id);
+    } catch(error){$("#conversation-items").innerHTML=`<div class="chat-empty"><strong>Não foi possível carregar.</strong><small>${escapeHtml(error.message)}</small></div>`}
   }
 
   function isMe(user){ return Boolean(user && state.me && ((state.me.id && user.id === state.me.id) || user.username === state.me.username)); }
   function otherParticipant(conversation){ return conversation.participants.find(participant=>!isMe(participant))||conversation.participants[0]; }
-  function renderConversations(){ const box=$("#conversation-items"); box.innerHTML=state.conversations.length?state.conversations.map(c=>{const other=otherParticipant(c);return `<div class="conversation-item" data-conversation="${c.id}">${avatar(other)}<div><strong>${escapeHtml(other.display_name)}</strong><small>${escapeHtml(c.last_message?.content||"Comece a conversa")}</small></div></div>`}).join(""):emptyState("◫","Nenhuma conversa ainda.","Visite um perfil e envie uma mensagem."); }
-  async function openConversation(id){
-    state.activeConversation=state.conversations.find(c=>c.id===Number(id)); if(!state.activeConversation)return; const other=otherParticipant(state.activeConversation); $$(".conversation-item").forEach(x=>x.classList.toggle("active",x.dataset.conversation==id)); $(".conversation-list").classList.add("hidden-mobile"); const panel=$("#chat-panel");panel.classList.add("open-mobile");panel.innerHTML=`<header class="chat-header">${avatar(other)}<div><strong>${escapeHtml(other.display_name)}</strong><small>@${escapeHtml(other.username)}</small></div><div class="call-actions"><button data-call="audio" title="Ligação de áudio">⌕</button><button data-call="video" title="Ligação de vídeo">▣</button></div></header><div class="message-stream" id="message-stream"></div><div class="typing-indicator" id="typing"></div><form class="chat-form" id="chat-form"><input maxlength="2000" autocomplete="off" placeholder="Escreva uma mensagem protegida..."><button>↗</button></form>`;
-    const messages=await api(`/api/v1/chat/conversations/${id}/messages/`); const stream=$("#message-stream");stream.innerHTML=messages.map(messageBubble).join("");stream.scrollTop=stream.scrollHeight; connectSocket(id); $("#chat-form").addEventListener("submit",sendMessage);
+  function conversationTime(value){
+    if(!value) return "";
+    const date=new Date(value), today=new Date();
+    if(date.toDateString()===today.toDateString()) return new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit"}).format(date);
+    return new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"short"}).format(date);
   }
-  const messageBubble=m=>`<div class="message-bubble ${isMe(m.sender)?"mine":""}" aria-label="Mensagem de ${escapeHtml(m.sender?.display_name || m.sender?.username || "participante")}">${escapeHtml(m.content||m.body)}<time>${formatDate(m.created_at)}</time></div>`;
-  function connectSocket(id){ if(state.socket)state.socket.close(); const scheme=location.protocol==="https:"?"wss":"ws";state.socket=new WebSocket(`${scheme}://${location.host}/ws/chat/${id}/`);state.socket.onmessage=event=>{const data=JSON.parse(event.data);if(data.type==="message"){const stream=$("#message-stream");stream.insertAdjacentHTML("beforeend",messageBubble({...data.message,content:data.message.body}));stream.scrollTop=stream.scrollHeight}else if(data.type==="typing"){$("#typing").textContent=data.active?"digitando...":""}else if(data.type==="signal")handleSignal(data.signal)}; }
-  function sendMessage(event){event.preventDefault();const input=$("input",event.currentTarget);const body=input.value.trim();if(!body||state.socket?.readyState!==1)return;state.socket.send(JSON.stringify({type:"message",body}));input.value=""}
+  function renderConversations(){
+    const box=$("#conversation-items");
+    box.innerHTML=state.conversations.length?state.conversations.map(c=>{
+      const other=otherParticipant(c);
+      const when=conversationTime(c.last_message?.created_at||c.updated_at);
+      return `<div class="conversation-item" data-conversation="${c.id}" role="button" tabindex="0">${avatar(other)}<div class="conversation-copy"><span class="conversation-top"><strong>${escapeHtml(other.display_name)}</strong>${when?`<time>${escapeHtml(when)}</time>`:""}</span><span class="conversation-bottom"><small>${escapeHtml(c.last_message?.content||"Comece a conversa")}</small>${c.unread_count?`<b class="conversation-unread" aria-label="${c.unread_count} mensagens não lidas">${c.unread_count>99?"99+":c.unread_count}</b>`:""}</span></div></div>`;
+    }).join(""):'<div class="chat-empty"><img src="/static/webapp/icons/pulso-192.png" alt="" width="56" height="56"><strong>Nenhuma conversa ainda.</strong><small>Visite um perfil e envie uma mensagem.</small></div>';
+  }
+
+  const messageBubble=m=>`<div class="message-bubble ${isMe(m.sender)?"mine":""}" data-message-id="${m.id||""}" aria-label="Mensagem de ${escapeHtml(m.sender?.display_name || m.sender?.username || "participante")}"><span>${escapeHtml(m.content||m.body)}</span><time>${formatDate(m.created_at)}</time></div>`;
+
+  function renderMessageList(messages, {scroll=true}={}){
+    const stream=$("#message-stream"); if(!stream) return;
+    state.renderedMessageIds=new Set(messages.map(m=>m.id).filter(Boolean));
+    stream.innerHTML=messages.length?messages.map(messageBubble).join(""):'<div class="chat-empty chat-empty--stream"><img src="/static/webapp/icons/pulso-192.png" alt="" width="52" height="52"><strong>Comece a conversa</strong><small>Diga oi e movimente essa conexão.</small></div>';
+    if(scroll) stream.scrollTop=stream.scrollHeight;
+  }
+
+  async function openConversation(id){
+    state.activeConversation=state.conversations.find(c=>c.id===Number(id)); if(!state.activeConversation)return;
+    const other=otherParticipant(state.activeConversation);
+    $$(".conversation-item").forEach(x=>x.classList.toggle("active",x.dataset.conversation==id));
+    $(".conversation-list").classList.add("hidden-mobile");
+    const panel=$("#chat-panel"); panel.classList.add("open-mobile");
+    panel.innerHTML=`<header class="chat-header"><button type="button" class="chat-back" data-chat-back aria-label="Voltar para a lista de conversas">${backIcon}</button>${avatar(other)}<div class="chat-header-copy"><strong>${escapeHtml(other.display_name)}</strong><small>@${escapeHtml(other.username)}</small></div><div class="call-actions"><button data-call="audio" aria-label="Iniciar ligação de áudio" title="Ligação de áudio">${phoneIcon}</button><button data-call="video" aria-label="Iniciar ligação de vídeo" title="Ligação de vídeo">${videoIcon}</button></div></header><div class="message-stream" id="message-stream"></div><div class="typing-indicator" id="typing" aria-live="polite"></div><form class="chat-form" id="chat-form"><input maxlength="2000" autocomplete="off" placeholder="Escreva uma mensagem..." aria-label="Escreva uma mensagem"><button type="submit" aria-label="Enviar mensagem">${sendIcon}</button></form>`;
+    $("#chat-form").addEventListener("submit",sendMessage);
+    panel.querySelector("[data-chat-back]").addEventListener("click",()=>{
+      $(".conversation-list")?.classList.remove("hidden-mobile");
+      panel.classList.remove("open-mobile");
+    });
+    // Tempo real primeiro: nenhuma mensagem se perde enquanto o
+    // histórico carrega, e duplicadas são filtradas pelo id.
+    connectSocket(id);
+    const cached=state.messageCache.get(Number(id));
+    const preview=state.activeConversation.last_message?[state.activeConversation.last_message]:[];
+    renderMessageList(cached||preview);
+    const stream=$("#message-stream");
+    const updating=document.createElement("div");
+    updating.className="chat-updating"; updating.textContent="Atualizando...";
+    stream.append(updating);
+    try{
+      const messages=await api(`/api/v1/chat/conversations/${id}/messages/?limit=30`);
+      if(state.activeConversation?.id!==Number(id)) return;
+      const known=new Map(messages.map(m=>[m.id,m]));
+      (state.messageCache.get(Number(id))||[]).forEach(m=>{ if(m.id&&!known.has(m.id)) known.set(m.id,m); });
+      const merged=[...known.values()].sort((x,y)=>new Date(x.created_at)-new Date(y.created_at));
+      state.messageCache.set(Number(id),merged);
+      renderMessageList(merged);
+      if(messages.length>=30) addLoadOlderButton(id);
+    }catch(error){
+      updating.remove();
+      if(!cached?.length && !preview.length) renderMessageList([]);
+      toast(error.message,"error");
+    }
+  }
+
+  function addLoadOlderButton(id){
+    const stream=$("#message-stream"); if(!stream||stream.querySelector(".chat-load-older"))return;
+    const button=document.createElement("button");
+    button.type="button"; button.className="chat-load-older"; button.textContent="Ver mensagens anteriores";
+    button.addEventListener("click",async()=>{
+      const cached=state.messageCache.get(Number(id))||[];
+      const oldest=cached[0]; if(!oldest)return;
+      button.disabled=true; button.textContent="Carregando...";
+      try{
+        const older=await api(`/api/v1/chat/conversations/${id}/messages/?limit=30&before=${oldest.id}`);
+        const merged=[...older,...cached];
+        state.messageCache.set(Number(id),merged);
+        const previousHeight=stream.scrollHeight;
+        renderMessageList(merged,{scroll:false});
+        stream.scrollTop=stream.scrollHeight-previousHeight;
+        if(older.length>=30) addLoadOlderButton(id);
+      }catch(error){ toast(error.message,"error"); }
+    });
+    stream.prepend(button);
+  }
+
+  function connectSocket(id){
+    if(state.socket)state.socket.close();
+    const scheme=location.protocol==="https:"?"wss":"ws";
+    const socket=new WebSocket(`${scheme}://${location.host}/ws/chat/${id}/`);
+    state.socket=socket;
+    socket.onopen=()=>{ state.socketQueue.splice(0).forEach(payload=>socket.send(payload)); };
+    socket.onmessage=event=>{
+      const data=JSON.parse(event.data);
+      if(data.type==="message"){
+        const message={...data.message,content:data.message.body};
+        if(message.id&&state.renderedMessageIds.has(message.id))return;
+        if(message.id)state.renderedMessageIds.add(message.id);
+        const cached=state.messageCache.get(Number(id))||[];
+        if(message.id&&!cached.some(m=>m.id===message.id)) state.messageCache.set(Number(id),[...cached,message]);
+        const stream=$("#message-stream");
+        if(stream){
+          stream.querySelector(".chat-empty--stream")?.remove();
+          stream.insertAdjacentHTML("beforeend",messageBubble(message));
+          stream.scrollTop=stream.scrollHeight;
+        }
+      }else if(data.type==="typing"){
+        const typing=$("#typing"); if(typing)typing.textContent=data.active?"digitando...":"";
+      }else if(data.type==="signal")handleSignal(data.signal);
+    };
+  }
+  function sendMessage(event){
+    event.preventDefault();
+    const input=$("input",event.currentTarget);
+    const body=input.value.trim(); if(!body)return;
+    const payload=JSON.stringify({type:"message",body});
+    if(state.socket?.readyState===1) state.socket.send(payload);
+    else state.socketQueue.push(payload);
+    input.value=""; input.focus();
+  }
 
   async function startCall(kind){
     if(!state.activeConversation)return; try{const config=await api("/api/v1/chat/ice-servers/");state.localStream=await navigator.mediaDevices.getUserMedia({audio:true,video:kind==="video"});$("#call-modal").showModal();$("#local-video").srcObject=state.localStream;state.peer=new RTCPeerConnection(config);state.localStream.getTracks().forEach(track=>state.peer.addTrack(track,state.localStream));state.peer.ontrack=e=>$("#remote-video").srcObject=e.streams[0];state.peer.onicecandidate=e=>{if(e.candidate)sendSignal({candidate:e.candidate})};const offer=await state.peer.createOffer();await state.peer.setLocalDescription(offer);sendSignal({description:state.peer.localDescription,kind});await api(`/api/v1/chat/conversations/${state.activeConversation.id}/calls/`,{method:"POST",body:JSON.stringify({kind})});$("#call-status").textContent="Chamando..."}catch(error){toast(error.name==="NotAllowedError"?"Permita câmera e microfone para ligar.":error.message,"error");hangup()}}

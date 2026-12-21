@@ -1,6 +1,24 @@
 {% extends "webapp/base.html" %}
+{% load static %}
 {% block title %}Não foi possível entrar — PULSO{% endblock %}
 {% block section %}auth{% endblock %}
 {% block content %}
-<main class="oauth-page"><section class="oauth-card"><a class="brand brand--dark" href="/">PULSO</a><span class="eyebrow">Login social</span><h1>Não deu certo desta vez.</h1><p>O provedor não conseguiu concluir o acesso. Volte para a entrada e tente novamente.</p><a class="button button--ink" href="/entrar/">Voltar para entrar</a></section></main>
+<main class="oauth-page">
+    <section class="oauth-card oauth-card--brand">
+        <img class="oauth-logo" src="{% static 'webapp/icons/pulso-192.png' %}" alt="Logo do PULSO" width="72" height="72">
+        <span class="eyebrow">Login social</span>
+        <h1>Não deu certo desta vez.</h1>
+        <p>Às vezes a primeira tentativa falha no caminho de volta do {{ provider_label|default:"provedor" }}. Tente de novo, costuma funcionar na segunda. Se preferir, entre com e-mail e senha.</p>
+        <div class="oauth-actions">
+            {% if retry_url %}
+            <form method="post" action="{{ retry_url }}">
+                {% csrf_token %}
+                <input type="hidden" name="process" value="login">
+                <button class="button oauth-retry" type="submit">Tentar de novo com {{ provider_label|default:"o provedor" }}</button>
+            </form>
+            {% endif %}
+            <a class="button button--ghost" href="/entrar/">Voltar para entrar</a>
+        </div>
+    </section>
+</main>
 {% endblock %}
