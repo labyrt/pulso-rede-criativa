@@ -112,17 +112,17 @@ class ChatAPITests(TestCase):
         recent = self.client.get(f"/api/v1/chat/conversations/{self.conversation.pk}/messages/")
 
         self.assertEqual(recent.status_code, 200)
-        self.assertEqual(len(recent.data), 60)
-        self.assertEqual(recent.data[0]["id"], created[5].pk)
+        self.assertEqual(len(recent.data), 30)
+        self.assertEqual(recent.data[0]["id"], created[35].pk)
         self.assertEqual(recent.data[-1]["id"], created[-1].pk)
         self.assertEqual(recent.headers["X-Has-More"], "1")
-        self.assertEqual(recent.headers["X-Oldest-Message"], str(created[5].pk))
+        self.assertEqual(recent.headers["X-Oldest-Message"], str(created[35].pk))
 
         older = self.client.get(
-            f"/api/v1/chat/conversations/{self.conversation.pk}/messages/?before={created[5].pk}&limit=60"
+            f"/api/v1/chat/conversations/{self.conversation.pk}/messages/?before={created[35].pk}&limit=60"
         )
         self.assertEqual(older.status_code, 200)
-        self.assertEqual([item["id"] for item in older.data], [message.pk for message in created[:5]])
+        self.assertEqual([item["id"] for item in older.data], [message.pk for message in created[:35]])
         self.assertEqual(older.headers["X-Has-More"], "0")
 
     def test_only_receiver_can_accept_or_decline_call(self):

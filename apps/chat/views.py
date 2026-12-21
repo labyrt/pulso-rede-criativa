@@ -9,7 +9,12 @@ from rest_framework.response import Response
 from apps.accounts.models import Block, User
 
 from .models import CallSession, Conversation, Message
-from .serializers import CallSessionSerializer, ConversationSerializer, MessageSerializer
+from .serializers import (
+    CallSessionSerializer,
+    ConversationSerializer,
+    MessageHistorySerializer,
+    MessageSerializer,
+)
 from .services import (
     CallStateError,
     ChatPolicyError,
@@ -36,6 +41,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
                     distinct=True,
                 )
             )
+            .order_by("-updated_at")
             .prefetch_related(
                 "participants",
                 "participants__profile",
@@ -71,10 +77,10 @@ class ConversationViewSet(viewsets.ModelViewSet):
     @staticmethod
     def _message_limit(request):
         try:
-            requested = int(request.query_params.get("limit", 60))
+            requested = int(request.query_params.get("limit", 30))
         except (TypeError, ValueError):
-            requested = 60
-        return max(20, min(requested, 100))
+            requested = 30
+        return max(10, min(requested, 100))
 
     @action(detail=True, methods=["get", "post"])
     def messages(self, request, pk=None):
@@ -93,7 +99,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
             has_more = len(chunk) > limit
             chunk = chunk[:limit]
             chunk.reverse()
-            response = Response(MessageSerializer(chunk, many=True, context={"request": request}).data)
+            response = Response(MessageHistorySerializer(chunk, many=True).data)
             response["X-Has-More"] = "1" if has_more else "0"
             if chunk:
                 response["X-Oldest-Message"] = str(chunk[0].pk)

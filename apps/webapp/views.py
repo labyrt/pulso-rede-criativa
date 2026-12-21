@@ -27,6 +27,14 @@ def auth_page(request, mode):
     # A social/native session with MFA still pending must stay here to
     # enter the code; bouncing it to the app loops against the MFA
     # middleware (ERR_TOO_MANY_REDIRECTS).
+    # Establish the session cookie on this GET, before any social-login
+    # POST. allauth stashes the OAuth state in the session; when the
+    # session cookie is first set on the redirect response to the
+    # provider, some in-app browsers drop it and the callback fails with
+    # state_not_found on the first attempt (the second attempt works
+    # because the cookie then exists).
+    if not request.session.session_key:
+        request.session["oauth_session_ready"] = True
     mfa_pending = mode == "login" and mfa_lib.session_mfa_pending(request)
     if request.user.is_authenticated and not mfa_pending:
         return redirect("app")
