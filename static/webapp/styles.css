@@ -126,6 +126,9 @@ button { color: inherit; }
 .stack-form input:focus,.composer-grid input:focus,.composer-grid select:focus,.profile-fields input:focus,.profile-fields textarea:focus,.profile-fields select:focus { border-color:var(--blue);box-shadow:0 0 0 4px rgba(83,117,255,.1); }
 .auth-switch { margin-top:26px;color:var(--muted);text-align:center; }.auth-switch a{color:var(--ink);font-weight:700;border-bottom:1px solid}
 .form-error { color:#b91341;background:#fff0f4;border-radius:12px;padding:0 14px;font-size:13px;line-height:1.4; }.form-error:not(:empty){padding-block:12px}
+.field-error { display:block;color:#b91341;font-size:13px;line-height:1.4;margin-top:6px;font-weight:600; }
+.field-error[hidden] { display:none; }
+.stack-form input[aria-invalid="true"] { border-color:#b91341;box-shadow:0 0 0 4px rgba(185,19,65,.12); }
 .auth-divider{display:flex;align-items:center;gap:12px;margin:28px 0 18px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.1em}.auth-divider::before,.auth-divider::after{content:"";height:1px;background:var(--line);flex:1}.social-login-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.social-login-form{margin:0}.social-login-button{width:100%;min-height:48px;border:1px solid var(--line);background:white;border-radius:13px;padding:0 14px;display:flex;align-items:center;gap:10px;font-weight:700;cursor:pointer;transition:.2s}.social-login-button:hover{border-color:var(--ink);transform:translateY(-1px)}.social-login-button i{width:28px;height:28px;border-radius:8px;background:#efeee9;display:grid;place-items:center;font-style:normal;font-size:11px}.social-login-note{margin:12px 0 0;color:var(--muted);font-size:11px;line-height:1.45}.social-login-button[disabled]{cursor:not-allowed;opacity:.55}.social-login-button[disabled]:hover{transform:none;border-color:var(--line)}
 
 /* Application shell */

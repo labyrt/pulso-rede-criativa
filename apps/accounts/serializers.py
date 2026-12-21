@@ -25,14 +25,27 @@ class RegisterSerializer(serializers.ModelSerializer):
         fields = ("username", "email", "password", "display_name")
 
     def validate_username(self, value):
-        normalized = value.lower().strip()
+        # The form placeholder shows "@sem espaços", so people naturally
+        # type the @. Accept and strip it instead of rejecting the signup.
+        normalized = value.strip().lower().lstrip("@").strip()
         if not normalized.replace("_", "").isalnum():
-            raise serializers.ValidationError("Use apenas letras, números e sublinhado.")
+            raise serializers.ValidationError(
+                "Use apenas letras, números e sublinhado, sem espaços."
+            )
+        # The model UniqueValidator runs on the raw value (case-sensitive)
+        # before this normalization, so check case-insensitively here or a
+        # case variant slips through and dies as an IntegrityError (500).
+        if User.objects.filter(username__iexact=normalized).exists():
+            raise serializers.ValidationError("Este nome de usuário já está em uso.")
         return normalized
 
     def validate_email(self, value):
-        # Normalize so case variants cannot become duplicate accounts.
-        return value.strip().lower()
+        # Normalize so case variants cannot become duplicate accounts, and
+        # check case-insensitively for the same reason as the username.
+        normalized = value.strip().lower()
+        if User.objects.filter(email__iexact=normalized).exists():
+            raise serializers.ValidationError("Este e-mail já está em uso.")
+        return normalized
 
     def validate_password(self, value):
         password_validation.validate_password(value, self.instance)
@@ -196,7 +209,7 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
         extra_kwargs = {field: {"required": False} for field in fields}
 
     def validate_username(self, value):
-        normalized = value.lower().strip()
+        normalized = value.strip().lower().lstrip("@").strip()
         if User.objects.exclude(pk=self.instance.user_id).filter(username__iexact=normalized).exists():
             raise serializers.ValidationError("Este nome de usuário já está em uso.")
         return normalized

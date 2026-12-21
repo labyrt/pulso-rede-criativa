@@ -76,6 +76,41 @@
     else toast(error.message, "error");
   }
 
+  // Field-level validation messages (auth forms): show every error next to
+  // its field, in Portuguese, without wiping what the person typed. Only
+  // the password is cleared, so it is never left sitting in the form.
+  function clearFieldErrors(form) {
+    $$("[data-field-error]", form).forEach(slot => { slot.textContent = ""; slot.hidden = true; });
+    $$("[aria-invalid='true']", form).forEach(input => input.removeAttribute("aria-invalid"));
+    const box = $("#form-error");
+    if (box) box.textContent = "";
+  }
+
+  function showFieldErrors(form, details) {
+    clearFieldErrors(form);
+    let firstInput = null;
+    const messages = [];
+    for (const [field, value] of Object.entries(details || {})) {
+      const text = (Array.isArray(value) ? value : [value]).filter(v => typeof v === "string").join(" ");
+      if (!text) continue;
+      messages.push(text);
+      const slot = $(`[data-field-error="${field}"]`, form);
+      const input = form.elements[field];
+      if (slot) { slot.textContent = text; slot.hidden = false; }
+      if (input) {
+        input.setAttribute("aria-invalid", "true");
+        if (!firstInput) firstInput = input;
+      }
+    }
+    if (form.elements.password) form.elements.password.value = "";
+    renderError(new Error(messages[0] || "Confira os campos destacados e tente de novo."));
+    if (firstInput) {
+      firstInput.scrollIntoView({ block: "center", behavior: "smooth" });
+      firstInput.focus({ preventScroll: true });
+    }
+    return messages.length > 0;
+  }
+
   function showFormError(form, error) {
     const box = $(".modal-error", form);
     if (box) {
@@ -179,8 +214,28 @@
       });
     }
     for (const form of [loginForm, registerForm].filter(Boolean)) {
+      form.addEventListener("input", event => {
+        const slot = $(`[data-field-error="${event.target.name}"]`, form);
+        if (slot) { slot.textContent = ""; slot.hidden = true; }
+        event.target.removeAttribute?.("aria-invalid");
+      });
       form.addEventListener("submit", async event => {
         event.preventDefault();
+        clearFieldErrors(form);
+        if (form === registerForm) {
+          // Local checks in Portuguese (the form is novalidate so the
+          // browser never swallows the submit without a clear message).
+          const problems = {};
+          if (!form.elements.display_name.value.trim()) problems.display_name = "Informe como quer ser chamada.";
+          const username = form.elements.username.value.trim().replace(/^@+/, "");
+          if (!username) problems.username = "Informe um nome de usuário.";
+          else if (!/^[A-Za-z0-9_]+$/.test(username)) problems.username = "Use apenas letras, números e sublinhado, sem espaços.";
+          const email = form.elements.email.value.trim();
+          if (!email) problems.email = "Informe seu e-mail.";
+          else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) problems.email = "Informe um e-mail válido.";
+          if (form.elements.password.value.length < 10) problems.password = "A senha precisa ter pelo menos 10 caracteres.";
+          if (Object.keys(problems).length) { showFieldErrors(form, problems); return; }
+        }
         const button = $("button[type=submit]", form);
         button.disabled = true;
         button.textContent = "Entrando no pulso...";
@@ -195,8 +250,10 @@
           if (form === loginForm && error.data?.mfa_required) {
             $("#mfa-code-field").hidden = false;
             form.elements.mfa_code.focus();
+            renderError(error);
+          } else if (!showFieldErrors(form, error.data)) {
+            renderError(error);
           }
-          renderError(error);
           button.disabled = false;
           button.innerHTML = form === loginForm ? "Entrar <span>↗</span>" : "Criar meu espaço <span>↗</span>";
         }

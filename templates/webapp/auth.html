@@ -26,11 +26,11 @@
                 <p class="auth-switch">Ainda não tem espaço? <a href="/criar-conta/">Crie sua conta</a></p>
             {% else %}
                 <span class="eyebrow">Chega mais</span><h2>Comece o seu espaço.</h2>
-                <form id="register-form" class="stack-form">
-                    <label>Como quer ser chamada?<input name="display_name" autocomplete="name" maxlength="80" required placeholder="Seu nome criativo"></label>
-                    <label>Nome de usuário<input name="username" autocomplete="username" maxlength="30" required placeholder="@sem espaços"></label>
-                    <label>E-mail<input type="email" name="email" autocomplete="email" required placeholder="voce@exemplo.com"></label>
-                    <label>Senha <small>mínimo de 10 caracteres</small><input type="password" name="password" autocomplete="new-password" minlength="10" required placeholder="Crie uma senha forte"></label>
+                <form id="register-form" class="stack-form" novalidate>
+                    <label>Como quer ser chamada?<input name="display_name" autocomplete="name" maxlength="80" required placeholder="Seu nome criativo"><small class="field-error" data-field-error="display_name" role="alert" hidden></small></label>
+                    <label>Nome de usuário <small>letras, números e sublinhado</small><input name="username" autocomplete="username" maxlength="30" required placeholder="@sem espaços"><small class="field-error" data-field-error="username" role="alert" hidden></small></label>
+                    <label>E-mail<input type="email" name="email" autocomplete="email" required placeholder="voce@exemplo.com"><small class="field-error" data-field-error="email" role="alert" hidden></small></label>
+                    <label>Senha <small>mínimo de 10 caracteres</small><input type="password" name="password" autocomplete="new-password" minlength="10" required placeholder="Crie uma senha forte"><small class="field-error" data-field-error="password" role="alert" hidden></small></label>
                     <button class="button button--ink button--large" type="submit">Criar meu espaço <span>↗</span></button>
                 </form>
                 <p class="auth-switch">Já faz parte? <a href="/entrar/">Entre aqui</a></p>
