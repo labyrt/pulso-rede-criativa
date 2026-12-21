@@ -240,3 +240,31 @@ autenticador e os códigos de recuperação, a recuperação assistida é feita 
 operação com `python manage.py reset_mfa <usuário>` (após verificar a
 identidade fora do sistema); `python manage.py cleanup_mfa` faz a limpeza
 periódica de registros vencidos.
+
+## Esqueci minha senha
+
+Na tela de login há o link **Esqueci minha senha**. A pessoa informa o
+e-mail, recebe um link de redefinição válido por 1 hora e de uso único,
+define a nova senha e volta ao login. A resposta é sempre a mesma exista ou
+não a conta, para não revelar e-mails cadastrados. Redefinir a senha revoga
+tokens de API e dispositivos lembrados, encerra as outras sessões e **não**
+desativa o MFA: quem tem dois fatores continua precisando do código.
+
+Para o e-mail sair em produção é preciso configurar SMTP nas variáveis de
+ambiente do Render (em desenvolvimento, sem configuração, a mensagem só é
+impressa no console):
+
+```text
+EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+EMAIL_HOST=smtp.seu-provedor.com
+EMAIL_PORT=587
+EMAIL_HOST_USER=usuario-do-smtp
+EMAIL_HOST_PASSWORD=senha-ou-chave-do-smtp
+EMAIL_USE_TLS=True
+DEFAULT_FROM_EMAIL=PULSO <contato@seudominio.com>
+```
+
+Use um provedor de e-mail transacional (ou a caixa de e-mail do domínio) e
+um remetente do seu domínio, com SPF/DKIM configurados, para o link não cair
+em spam. Sem essas variáveis, o fluxo funciona na interface, mas nenhum
+e-mail é entregue.

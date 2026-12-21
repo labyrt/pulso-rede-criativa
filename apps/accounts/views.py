@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from io import BytesIO
 
@@ -5,6 +6,13 @@ import qrcode
 import qrcode.image.svg
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
+from django.template.loader import render_to_string
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from django.db import transaction
 from django.utils import timezone
 from django.db.models import Q
@@ -23,6 +31,8 @@ from .media_serializers import ProfileMediaUpdateSerializer
 from . import mfa as mfa_lib
 from .models import Block, Follow, MfaCredential, MfaRecoveryCode, MfaTrustedDevice, Profile, User
 from .serializers import ProfileUpdateSerializer, PublicProfileSerializer, RegisterSerializer, UserSummarySerializer
+
+logger = logging.getLogger("pulso.accounts")
 
 
 def blocked_user_ids(user):
@@ -121,6 +131,91 @@ class LogoutView(APIView):
     def post(self, request):
         logout(request)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+PASSWORD_RESET_GENERIC_DETAIL = (
+    "Se houver uma conta com esse e-mail, enviamos um link para redefinir a senha. "
+    "Confira sua caixa de entrada e também a pasta de spam."
+)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetRequestView(APIView):
+    """Start "esqueci minha senha" without revealing whether the e-mail exists."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        email = str(request.data.get("email", "")).strip()
+        user = (
+            User.objects.filter(email__iexact=email, is_active=True).first()
+            if email
+            else None
+        )
+        if user is not None and user.has_usable_password():
+            uid = urlsafe_base64_encode(force_bytes(user.pk))
+            token = default_token_generator.make_token(user)
+            reset_url = request.build_absolute_uri(f"/redefinir-senha/{uid}/{token}/")
+            context = {
+                "user": user,
+                "reset_url": reset_url,
+                "timeout_hours": max(1, round(settings.PASSWORD_RESET_TIMEOUT / 3600)),
+            }
+            subject = render_to_string(
+                "webapp/email/password_reset_subject.txt", context
+            ).strip()
+            body = render_to_string("webapp/email/password_reset.txt", context)
+            try:
+                send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [user.email])
+            except Exception:  # never leak delivery/account details to the caller
+                logger.exception("Falha ao enviar e-mail de redefinição de senha")
+            mfa_lib.record_security_event(user, "password_reset_requested", request)
+        # Identical response whether or not the account exists.
+        return Response({"detail": PASSWORD_RESET_GENERIC_DETAIL})
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetConfirmView(APIView):
+    """Finish the reset. The Django token expires quickly and is single-use
+    because it is derived from the current password hash."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        uid = str(request.data.get("uid", ""))
+        token = str(request.data.get("token", ""))
+        new_pw = str(request.data.get("password", ""))
+        try:
+            user_id = force_str(urlsafe_base64_decode(uid))
+            user = User.objects.get(pk=user_id, is_active=True)
+        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+            user = None
+        if user is None or not default_token_generator.check_token(user, token):
+            return Response(
+                {"detail": "Este link é inválido ou expirou. Solicite um novo link."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            validate_password(new_pw, user=user)
+        except ValidationError as exc:
+            return Response(
+                {"detail": " ".join(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        with transaction.atomic():
+            user.set_password(new_pw)
+            user.save(update_fields=["password"])
+            # Coherent with MFA hardening: a password reset revokes API tokens
+            # and remembered devices. Existing sessions die on their own
+            # because Django binds them to the password hash. MFA stays on.
+            Token.objects.filter(user=user).delete()
+            MfaTrustedDevice.objects.filter(credential__user=user).delete()
+        mfa_lib.record_security_event(user, "password_reset_completed", request)
+        return Response(
+            {"detail": "Senha redefinida. Entre com a nova senha."}
+        )
 
 
 class MeView(APIView):

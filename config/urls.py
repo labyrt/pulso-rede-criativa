@@ -7,7 +7,8 @@ from django.contrib import admin
 from django.core.cache import cache
 from django.db import DatabaseError, connection
 from django.http import HttpResponse, JsonResponse
-from django.urls import include, path
+from django.urls import include, path, re_path
+from django.views.generic import RedirectView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from apps.webapp.database_guard import validate_database_target
@@ -101,6 +102,16 @@ def healthcheck(_request):
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # Password reset has a single, PULSO-styled flow; send the default
+    # allauth reset routes there instead of maintaining a second flow.
+    path(
+        "accounts/password/reset/",
+        RedirectView.as_view(url="/esqueci-senha/", permanent=False),
+    ),
+    re_path(
+        r"^accounts/password/reset/key/.*$",
+        RedirectView.as_view(url="/esqueci-senha/", permanent=False),
+    ),
     path("accounts/", include("allauth.urls")),
     path("health/", healthcheck, name="healthcheck"),
     path("api/v1/client-diagnostic/", client_diagnostic, name="client-diagnostic"),
