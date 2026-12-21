@@ -87,6 +87,22 @@ def app_shell(request, section="feed", username=""):
     )
 
 
+@never_cache
+@ensure_csrf_cookie
+def password_reset_page(request):
+    return render(request, "webapp/password_reset.html", {"mode": "request"})
+
+
+@never_cache
+@ensure_csrf_cookie
+def password_reset_confirm_page(request, uid, token):
+    return render(
+        request,
+        "webapp/password_reset.html",
+        {"mode": "confirm", "uid": uid, "token": token},
+    )
+
+
 def security_page(request):
     return render(request, "webapp/security.html")
 

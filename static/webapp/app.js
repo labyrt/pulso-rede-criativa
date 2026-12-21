@@ -135,6 +135,43 @@
         }
       } catch (_) { /* not signed in: normal password login */ }
     }
+    const resetRequestForm = $("#password-reset-request-form");
+    if (resetRequestForm) {
+      resetRequestForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const button = $("button[type=submit]", resetRequestForm);
+        button.disabled = true;
+        try {
+          const result = await api("/api/v1/auth/password-reset/", { method: "POST", body: JSON.stringify(serialize(resetRequestForm)) });
+          renderError(new Error(result.detail));
+          resetRequestForm.reset();
+        } catch (error) {
+          renderError(error);
+        } finally {
+          button.disabled = false;
+        }
+      });
+    }
+    const resetConfirmForm = $("#password-reset-confirm-form");
+    if (resetConfirmForm) {
+      resetConfirmForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const button = $("button[type=submit]", resetConfirmForm);
+        if (resetConfirmForm.elements.password.value !== resetConfirmForm.elements.password_confirm.value) {
+          renderError(new Error("As senhas não conferem. Confira e tente de novo."));
+          return;
+        }
+        button.disabled = true;
+        try {
+          await api("/api/v1/auth/password-reset/confirm/", { method: "POST", body: JSON.stringify({ uid: resetConfirmForm.dataset.uid, token: resetConfirmForm.dataset.token, password: resetConfirmForm.elements.password.value }) });
+          toast("Senha redefinida. Entre com a nova senha.", "success");
+          window.location.assign("/entrar/");
+        } catch (error) {
+          renderError(error);
+          button.disabled = false;
+        }
+      });
+    }
     for (const form of [loginForm, registerForm].filter(Boolean)) {
       form.addEventListener("submit", async event => {
         event.preventDefault();

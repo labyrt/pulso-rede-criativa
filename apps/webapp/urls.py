@@ -1,7 +1,16 @@
 from django.urls import path
 
 from .native_auth_views import native_auth_complete, native_auth_consume, native_auth_start
-from .views import app_shell, auth_page, landing, pwa_manifest, security_page, service_worker
+from .views import (
+    app_shell,
+    auth_page,
+    landing,
+    password_reset_confirm_page,
+    password_reset_page,
+    pwa_manifest,
+    security_page,
+    service_worker,
+)
 from .widget_views import WidgetSummaryView
 
 urlpatterns = [
@@ -14,6 +23,12 @@ urlpatterns = [
     path("", landing, name="landing"),
     path("entrar/", auth_page, {"mode": "login"}, name="login-page"),
     path("criar-conta/", auth_page, {"mode": "register"}, name="register-page"),
+    path("esqueci-senha/", password_reset_page, name="password-reset-page"),
+    path(
+        "redefinir-senha/<str:uid>/<str:token>/",
+        password_reset_confirm_page,
+        name="password-reset-confirm-page",
+    ),
     path("app/", app_shell, {"section": "feed"}, name="app"),
     path("explorar/", app_shell, {"section": "explore"}, name="explore-page"),
     path("favoritos/", app_shell, {"section": "bookmarks"}, name="bookmarks-page"),
