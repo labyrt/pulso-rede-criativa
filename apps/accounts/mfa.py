@@ -162,6 +162,30 @@ def create_trusted_device(credential) -> str:
     return raw
 
 
+def session_mfa_pending(request) -> bool:
+    """True when a session-authenticated user still owes an MFA code.
+
+    Mirrors MfaSessionMiddleware: active credential, session not verified
+    and no valid remembered-device cookie. Pages that bounce signed-in
+    users into the app (landing, /entrar/) must check this first, or the
+    middleware sends them back to /entrar/ and the browser loops with
+    ERR_TOO_MANY_REDIRECTS.
+    """
+    user = getattr(request, "user", None)
+    if (
+        user is None
+        or not user.is_authenticated
+        or request.session.get("_auth_user_id") is None
+        or request.session.get(SESSION_VERIFIED_KEY) == user.pk
+    ):
+        return False
+    from .models import MfaCredential
+
+    if not MfaCredential.objects.filter(user=user, is_active=True).exists():
+        return False
+    return trusted_device_for(user, request.COOKIES.get(TRUSTED_DEVICE_COOKIE)) is None
+
+
 def record_security_event(user, event: str, request=None) -> None:
     """Append an audit row. Never stores codes, secrets or raw IPs/agents."""
     from .models import MfaSecurityEvent
