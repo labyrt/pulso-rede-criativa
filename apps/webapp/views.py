@@ -8,11 +8,14 @@ from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 
+from apps.accounts import mfa as mfa_lib
 from apps.webapp.widget_views import build_widget_summary
 
 
 @ensure_csrf_cookie
 def landing(request):
+    if mfa_lib.session_mfa_pending(request):
+        return redirect("/entrar/?mfa=pendente")
     if request.user.is_authenticated:
         return redirect("app")
     return render(request, "webapp/landing.html")
@@ -21,7 +24,11 @@ def landing(request):
 @never_cache
 @ensure_csrf_cookie
 def auth_page(request, mode):
-    if request.user.is_authenticated:
+    # A social/native session with MFA still pending must stay here to
+    # enter the code; bouncing it to the app loops against the MFA
+    # middleware (ERR_TOO_MANY_REDIRECTS).
+    mfa_pending = mode == "login" and mfa_lib.session_mfa_pending(request)
+    if request.user.is_authenticated and not mfa_pending:
         return redirect("app")
     providers = [
         {
@@ -69,6 +76,7 @@ def auth_page(request, mode):
             "mode": mode,
             "social_providers": enabled_providers,
             "is_native_android": is_native_android,
+            "mfa_pending": mfa_pending,
         },
     )
 

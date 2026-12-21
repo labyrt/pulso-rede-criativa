@@ -120,7 +120,7 @@
   async function initAuth() {
     const loginForm = $("#login-form");
     const registerForm = $("#register-form");
-    let pendingMfaSession = false;
+    let pendingMfaSession = Boolean($("#mfa-code-field") && !$("#mfa-code-field").hidden);
     if (loginForm) {
       // Social/native login may have created a session that still owes a code.
       try {
@@ -128,6 +128,8 @@
         if (status.pending_verification) {
           pendingMfaSession = true;
           $("#mfa-code-field").hidden = false;
+          const logoutRow = $("#mfa-logout-row");
+          if (logoutRow) logoutRow.hidden = false;
           loginForm.elements.identifier.required = false;
           loginForm.elements.password.required = false;
           loginForm.elements.mfa_code.focus();
@@ -135,6 +137,10 @@
         }
       } catch (_) { /* not signed in: normal password login */ }
     }
+    $("#mfa-logout")?.addEventListener("click", async () => {
+      try { await api("/api/v1/auth/logout/", { method: "POST" }); } catch (_) { /* session may already be gone */ }
+      window.location.assign("/entrar/");
+    });
     const resetRequestForm = $("#password-reset-request-form");
     if (resetRequestForm) {
       resetRequestForm.addEventListener("submit", async event => {
@@ -649,7 +655,7 @@
   function reloadSection(){ if(section==="feed")loadFeed();else if(section==="explore")loadExplore();else if(section==="bookmarks")loadBookmarks();else if(section==="profile")loadProfile(profileUsername||state.me.username); }
 
   async function initApp(){
-    activateNav(); try{state.me=await api("/api/v1/auth/me/");}catch(_){location.assign("/entrar/");return} renderAccount(); loadSuggestions();
+    activateNav(); try{state.me=await api("/api/v1/auth/me/");}catch(error){location.assign(error.data?.mfa_required ? "/entrar/?mfa=pendente" : "/entrar/");return} renderAccount(); loadSuggestions();
     if(section==="feed")loadFeed(); else if(section==="explore")loadExplore(); else if(section==="bookmarks")loadBookmarks(); else if(section==="notifications")loadNotifications(); else if(section==="messages")loadMessages(); else if(section==="profile")loadProfile(profileUsername||state.me.username); else loadCreators();
     $("#post-form")?.addEventListener("submit",submitPost); $("#profile-form")?.addEventListener("submit",submitProfile); $("#profile-media-form")?.addEventListener("submit",submitProfileMedia); $("#post-body")?.addEventListener("input",e=>$("#char-counter").textContent=`${e.target.value.length} / 500`);
     $("#post-image-upload")?.addEventListener("change", event => {

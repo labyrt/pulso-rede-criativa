@@ -11,17 +11,18 @@
     <section class="auth-panel">
         <div class="auth-box">
             {% if mode == 'login' %}
-                <span class="eyebrow">Bem-vinda de volta</span><h2>Entre no seu espaço.</h2>
+                {% if mfa_pending %}<span class="eyebrow">Falta um passo</span><h2>Confirme que é você.</h2><p>Informe o código do seu aplicativo autenticador ou um código de recuperação para concluir a entrada.</p>{% else %}<span class="eyebrow">Bem-vinda de volta</span><h2>Entre no seu espaço.</h2>{% endif %}
                 <form id="login-form" class="stack-form">
-                    <label>E-mail ou usuário<input name="identifier" autocomplete="username" required placeholder="voce@exemplo.com"></label>
-                    <label>Senha<input type="password" name="password" autocomplete="current-password" required placeholder="••••••••••"></label>
-                    <div id="mfa-code-field" hidden>
-                        <label>Código do aplicativo autenticador <small>ou código de recuperação</small><input name="mfa_code" autocomplete="one-time-code" inputmode="numeric" placeholder="000000"></label>
+                    <label{% if mfa_pending %} hidden{% endif %}>E-mail ou usuário<input name="identifier" autocomplete="username"{% if not mfa_pending %} required{% endif %} placeholder="voce@exemplo.com"></label>
+                    <label{% if mfa_pending %} hidden{% endif %}>Senha<input type="password" name="password" autocomplete="current-password"{% if not mfa_pending %} required{% endif %} placeholder="••••••••••"></label>
+                    <div id="mfa-code-field"{% if not mfa_pending %} hidden{% endif %}>
+                        <label>Código do aplicativo autenticador <small>ou código de recuperação</small><input name="mfa_code" autocomplete="one-time-code" placeholder="000000"></label>
                         <label><span><input type="checkbox" name="remember_device"> Lembrar este dispositivo por 30 dias <small>(pula só o código, nunca a senha)</small></span></label>
                     </div>
-                    <button class="button button--ink button--large" type="submit">Entrar <span>↗</span></button>
+                    <button class="button button--ink button--large" type="submit">{% if mfa_pending %}Confirmar código{% else %}Entrar{% endif %} <span>↗</span></button>
                 </form>
-                <p class="auth-switch"><a href="/esqueci-senha/">Esqueci minha senha</a></p>
+                <p class="auth-switch" id="mfa-logout-row"{% if not mfa_pending %} hidden{% endif %}><button type="button" id="mfa-logout">Sair e entrar com outra conta</button></p>
+                {% if not mfa_pending %}<p class="auth-switch"><a href="/esqueci-senha/">Esqueci minha senha</a></p>{% endif %}
                 <p class="auth-switch">Ainda não tem espaço? <a href="/criar-conta/">Crie sua conta</a></p>
             {% else %}
                 <span class="eyebrow">Chega mais</span><h2>Comece o seu espaço.</h2>
@@ -35,7 +36,7 @@
                 <p class="auth-switch">Já faz parte? <a href="/entrar/">Entre aqui</a></p>
             {% endif %}
             <p class="form-error" id="form-error" role="alert"></p>
-            {% if social_providers %}
+            {% if social_providers and not mfa_pending %}
                 <div class="auth-divider"><span>ou continue com</span></div>
                 <div class="social-login-grid" aria-label="Acesso com uma conta externa">
                     {% for provider in social_providers %}
