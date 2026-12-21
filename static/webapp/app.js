@@ -165,10 +165,16 @@
           $("#mfa-code-field").hidden = false;
           const logoutRow = $("#mfa-logout-row");
           if (logoutRow) logoutRow.hidden = false;
-          loginForm.elements.identifier.required = false;
-          loginForm.elements.password.required = false;
+          // Pending screen is code-only: credentials are not part of it.
+          for (const id of ["#login-identifier-field", "#login-password-field"]) {
+            const field = $(id);
+            if (field) field.hidden = true;
+          }
+          if (loginForm.elements.identifier) loginForm.elements.identifier.required = false;
+          if (loginForm.elements.password) loginForm.elements.password.required = false;
+          const button = $("button[type=submit]", loginForm);
+          if (button) button.innerHTML = "Confirmar código <span>↗</span>";
           loginForm.elements.mfa_code.focus();
-          renderError(new Error("Falta um passo: informe o código do seu aplicativo autenticador."));
         }
       } catch (_) { /* not signed in: normal password login */ }
     }
@@ -248,14 +254,23 @@
           window.location.assign("/app/");
         } catch (error) {
           if (form === loginForm && error.data?.mfa_required) {
+            // Password was accepted; this account has MFA on. Switch to a
+            // code-only step (values stay in the hidden inputs for resubmit).
             $("#mfa-code-field").hidden = false;
+            for (const id of ["#login-identifier-field", "#login-password-field"]) {
+              const field = $(id);
+              if (field) field.hidden = true;
+            }
             form.elements.mfa_code.focus();
             renderError(error);
           } else if (!showFieldErrors(form, error.data)) {
             renderError(error);
           }
           button.disabled = false;
-          button.innerHTML = form === loginForm ? "Entrar <span>↗</span>" : "Criar meu espaço <span>↗</span>";
+          const codeStep = form === loginForm && (pendingMfaSession || !$("#mfa-code-field")?.hidden);
+          button.innerHTML = form === loginForm
+            ? (codeStep ? "Confirmar código <span>↗</span>" : "Entrar <span>↗</span>")
+            : "Criar meu espaço <span>↗</span>";
         }
       });
     }
