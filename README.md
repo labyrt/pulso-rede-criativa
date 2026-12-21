@@ -250,6 +250,15 @@ não a conta, para não revelar e-mails cadastrados. Redefinir a senha revoga
 tokens de API e dispositivos lembrados, encerra as outras sessões e **não**
 desativa o MFA: quem tem dois fatores continua precisando do código.
 
+Contas criadas só com login social (sem senha) também podem usar esse
+fluxo: o link vai para o e-mail cadastrado e a confirmação define uma
+senha utilizável, sem desativar o MFA. Conectar GitHub/Google a uma conta
+que já tinha senha nunca invalida essa senha; com o mesmo e-mail
+verificado, o login social entra na conta existente. E-mails são
+normalizados para minúsculas no cadastro para não criar duplicatas por
+caixa. Para diagnosticar duplicatas antigas sem alterar nada, rode
+`python manage.py check_duplicate_accounts`.
+
 Para o e-mail sair em produção, o caminho no Render gratuito é a **API
 HTTPS transacional da Brevo** (porta 443): o Render bloqueia SMTP de saída
 nas portas 25/465/587 em serviços web gratuitos, então enviar por SMTP trava

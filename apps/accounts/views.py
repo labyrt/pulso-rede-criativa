@@ -79,10 +79,27 @@ class LoginView(APIView):
         identifier = request.data.get("identifier", "").strip()
         password = request.data.get("password", "")
         if "@" in identifier:
-            username = User.objects.filter(email__iexact=identifier).values_list("username", flat=True).first()
+            # Case-variant duplicate accounts may exist from before e-mail
+            # normalization (e.g. an original e-mail account plus a social
+            # one). Try every active match, usable-password accounts first,
+            # instead of an unordered .first() that could pick the social
+            # duplicate and reject the correct password.
+            candidates = list(
+                User.objects.filter(email__iexact=identifier, is_active=True)
+                .order_by("date_joined", "pk")
+                .values_list("username", "password")
+            )
+            candidates.sort(
+                key=lambda item: item[1].startswith("!") or not item[1]
+            )
+            usernames = [username for username, _ in candidates]
         else:
-            username = identifier.lower()
-        user = authenticate(request, username=username, password=password)
+            usernames = [identifier.lower()]
+        user = None
+        for username in usernames:
+            user = authenticate(request, username=username, password=password)
+            if user is not None:
+                break
         if not user or not user.is_active:
             return Response({"detail": "Credenciais inválidas."}, status=status.HTTP_400_BAD_REQUEST)
         credential = active_mfa_credential(user)
@@ -148,12 +165,24 @@ class PasswordResetRequestView(APIView):
 
     def post(self, request):
         email = str(request.data.get("email", "")).strip()
-        user = (
-            User.objects.filter(email__iexact=email, is_active=True).first()
+        candidates = (
+            list(
+                User.objects.filter(email__iexact=email, is_active=True).order_by(
+                    "date_joined", "pk"
+                )
+            )
             if email
-            else None
+            else []
         )
-        if user is not None and user.has_usable_password():
+        # Prefer the original e-mail account (usable password), then the
+        # oldest. Accounts without a usable password (social-only, or a
+        # password invalidated by an old social-linking bug) must still be
+        # recoverable: the link goes only to the registered e-mail, the
+        # token is single-use, and confirming defines a new usable
+        # password without disabling MFA.
+        candidates.sort(key=lambda u: not u.has_usable_password())
+        user = candidates[0] if candidates else None
+        if user is not None and user.email:
             uid = urlsafe_base64_encode(force_bytes(user.pk))
             token = default_token_generator.make_token(user)
             reset_url = request.build_absolute_uri(f"/redefinir-senha/{uid}/{token}/")
