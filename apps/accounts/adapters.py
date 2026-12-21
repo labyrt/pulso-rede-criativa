@@ -5,6 +5,7 @@ import logging
 from django.conf import settings
 from django.contrib.auth import get_user_model
 
+from allauth.account.models import EmailAddress
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
 
 
@@ -101,13 +102,56 @@ class PulsoSocialAccountAdapter(DefaultSocialAccountAdapter):
             if getattr(address, "verified", False) and getattr(address, "email", "")
         }
         for email in verified_emails:
-            matches = list(User.objects.filter(email__iexact=email, is_active=True)[:2])
-            if len(matches) == 1:
-                sociallogin.connect(request, matches[0])
+            matches = list(
+                User.objects.filter(email__iexact=email, is_active=True).order_by(
+                    "date_joined", "pk"
+                )
+            )
+            if matches:
+                # Case-variant duplicates can exist from before e-mail
+                # normalization. Prefer the account that still has a usable
+                # password (the original e-mail account), then the oldest,
+                # so the social identity lands on the same account the
+                # person already uses instead of creating yet another one.
+                matches.sort(key=lambda u: not u.has_usable_password())
+                user = matches[0]
+                sociallogin.connect(request, user)
+                # allauth's connect() does not register the verified
+                # address; record it so e-mail based flows see it too.
+                address = EmailAddress.objects.filter(
+                    user=user, email__iexact=email
+                ).first()
+                if address is None:
+                    EmailAddress.objects.create(
+                        user=user, email=user.email, verified=True, primary=True
+                    )
+                elif not address.verified:
+                    address.verified = True
+                    address.save(update_fields=["verified"])
                 return
 
     def save_user(self, request, sociallogin, form=None):
+        # DefaultSocialAccountAdapter.save_user() unconditionally calls
+        # set_unusable_password(). That is right for a brand-new social-only
+        # account, but it must NEVER invalidate the password of an account
+        # that already exists (e.g. created with e-mail/senha and later
+        # linked to GitHub/Google): the person would silently lose e-mail
+        # login with "credenciais inválidas". Preserve the existing hash.
+        existing_password = None
+        if sociallogin.user is not None and sociallogin.user.pk:
+            existing_password = (
+                User.objects.filter(pk=sociallogin.user.pk)
+                .values_list("password", flat=True)
+                .first()
+            )
+        elif sociallogin.user is not None and sociallogin.user.email:
+            # New social accounts get a normalized e-mail so case variants
+            # cannot become duplicate accounts.
+            sociallogin.user.email = sociallogin.user.email.strip().lower()
         user = super().save_user(request, sociallogin, form)
+        if existing_password is not None and user.password != existing_password:
+            user.password = existing_password
+            user.save(update_fields=["password"])
         profile = user.profile
         data = sociallogin.account.extra_data or {}
         display_name = (

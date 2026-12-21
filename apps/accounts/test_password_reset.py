@@ -177,3 +177,85 @@ class PasswordResetTests(TestCase):
     def test_requests_are_throttled(self):
         statuses = [self.request_reset().status_code for _ in range(10)]
         self.assertIn(429, statuses)
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+        },
+    },
+)
+class SocialAccountPasswordResetTests(TestCase):
+    """Reset must recover social-only / password-invalidated accounts."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.user = User.objects.create(username="social", email="social@test.dev")
+        self.user.set_unusable_password()
+        self.user.save()
+
+    def test_reset_defines_password_for_social_only_account(self):
+        known = self.client.post(
+            reverse("password-reset"), {"email": "social@test.dev"}, format="json"
+        )
+        self.assertEqual(known.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["social@test.dev"])
+        match = re.search(r"/redefinir-senha/([^/]+)/([^/\s]+)/", mail.outbox[0].body)
+        response = self.client.post(
+            reverse("password-reset-confirm"),
+            {"uid": match.group(1), "token": match.group(2), "password": NEW_PW},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.has_usable_password())
+        cache.clear()
+        login = self.client.post(
+            reverse("login"),
+            {"identifier": "social@test.dev", "password": NEW_PW},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        # Link stays single-use after defining the password.
+        cache.clear()
+        again = self.client.post(
+            reverse("password-reset-confirm"),
+            {"uid": match.group(1), "token": match.group(2), "password": OLD_PW},
+            format="json",
+        )
+        self.assertEqual(again.status_code, 400)
+
+    def test_generic_response_identical_for_social_and_unknown(self):
+        known = self.client.post(
+            reverse("password-reset"), {"email": "social@test.dev"}, format="json"
+        )
+        mail.outbox.clear()
+        cache.clear()
+        unknown = self.client.post(
+            reverse("password-reset"), {"email": "ninguem@test.dev"}, format="json"
+        )
+        self.assertEqual(known.status_code, unknown.status_code)
+        self.assertEqual(known.data, unknown.data)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_reset_keeps_mfa_active_for_social_account(self):
+        credential = MfaCredential(user=self.user, is_active=True)
+        credential.set_secret(mfa_lib.generate_secret())
+        credential.save()
+        self.client.post(
+            reverse("password-reset"), {"email": "social@test.dev"}, format="json"
+        )
+        match = re.search(r"/redefinir-senha/([^/]+)/([^/\s]+)/", mail.outbox[0].body)
+        response = self.client.post(
+            reverse("password-reset-confirm"),
+            {"uid": match.group(1), "token": match.group(2), "password": NEW_PW},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        credential.refresh_from_db()
+        self.assertTrue(credential.is_active)

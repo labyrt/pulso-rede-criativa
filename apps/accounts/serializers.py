@@ -30,6 +30,10 @@ class RegisterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Use apenas letras, números e sublinhado.")
         return normalized
 
+    def validate_email(self, value):
+        # Normalize so case variants cannot become duplicate accounts.
+        return value.strip().lower()
+
     def validate_password(self, value):
         password_validation.validate_password(value, self.instance)
         return value
