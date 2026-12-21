@@ -250,21 +250,35 @@ não a conta, para não revelar e-mails cadastrados. Redefinir a senha revoga
 tokens de API e dispositivos lembrados, encerra as outras sessões e **não**
 desativa o MFA: quem tem dois fatores continua precisando do código.
 
-Para o e-mail sair em produção é preciso configurar SMTP nas variáveis de
-ambiente do Render (em desenvolvimento, sem configuração, a mensagem só é
-impressa no console):
+Para o e-mail sair em produção, o caminho no Render gratuito é a **API
+HTTPS transacional da Brevo** (porta 443): o Render bloqueia SMTP de saída
+nas portas 25/465/587 em serviços web gratuitos, então enviar por SMTP trava
+até o timeout. Em desenvolvimento, sem configuração, a mensagem só é
+impressa no console.
+
+Passos exatos:
+
+1. Na Brevo, vá em **Configurações → SMTP e API → aba Chaves API** e gere
+   uma **chave de API** (não é a chave SMTP da aba SMTP).
+2. Verifique o remetente na Brevo (e-mail ou domínio) para o link não cair
+   em spam; com domínio próprio, configure SPF/DKIM.
+3. No Render, no serviço do PULSO, em **Environment**, defina:
 
 ```text
-EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
-EMAIL_HOST=smtp.seu-provedor.com
-EMAIL_PORT=587
-EMAIL_HOST_USER=usuario-do-smtp
-EMAIL_HOST_PASSWORD=senha-ou-chave-do-smtp
-EMAIL_USE_TLS=True
-DEFAULT_FROM_EMAIL=PULSO <contato@seudominio.com>
+BREVO_API_KEY=<chave de API gerada na Brevo>
+DEFAULT_FROM_EMAIL=PULSO <remetente-verificado@seudominio.com>
 ```
 
-Use um provedor de e-mail transacional (ou a caixa de e-mail do domínio) e
-um remetente do seu domínio, com SPF/DKIM configurados, para o link não cair
-em spam. Sem essas variáveis, o fluxo funciona na interface, mas nenhum
-e-mail é entregue.
+Com `BREVO_API_KEY` definida, o backend da Brevo é selecionado
+automaticamente (ela tem precedência sobre `EMAIL_BACKEND`); as variáveis
+SMTP antigas podem ser removidas. O envio tem timeout curto e configurável
+(`BREVO_API_TIMEOUT`, padrão 10 segundos), e erro de entrega nunca vaza para
+quem pediu a redefinição: a resposta continua genérica e a falha só aparece
+no log do servidor, sem a chave.
+
+SMTP continua sendo uma alternativa onde a porta é liberada (fora do Render
+gratuito): sem `BREVO_API_KEY`, defina
+`EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend` com
+`EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` e
+`EMAIL_USE_TLS=True` (ou `EMAIL_USE_SSL=True`). Sem nenhuma configuração, o
+fluxo funciona na interface, mas nenhum e-mail é entregue.

@@ -275,12 +275,24 @@ if not DEBUG:
     SECURE_HSTS_PRELOAD = True
 
 # E-mail: em desenvolvimento o backend de console apenas imprime a mensagem.
-# Em produção (Render) é preciso configurar SMTP pelas variáveis abaixo para
-# o e-mail de "esqueci minha senha" sair de verdade; sem isso, nada é enviado.
-# EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
-# EMAIL_HOST / EMAIL_PORT / EMAIL_HOST_USER / EMAIL_HOST_PASSWORD /
-# EMAIL_USE_TLS (ou EMAIL_USE_SSL) / DEFAULT_FROM_EMAIL.
-EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
+# Em produção no Render gratuito, SMTP de saída (portas 25/465/587) é
+# bloqueado, então o caminho é a API HTTPS transacional da Brevo (443):
+# defina BREVO_API_KEY (chave de API, não a chave SMTP) e DEFAULT_FROM_EMAIL
+# com um remetente verificado; o backend da Brevo é selecionado sozinho.
+# SMTP continua possível onde a porta é liberada, definindo EMAIL_BACKEND=
+# django.core.mail.backends.smtp.EmailBackend e EMAIL_HOST/EMAIL_PORT/
+# EMAIL_HOST_USER/EMAIL_HOST_PASSWORD/EMAIL_USE_TLS (ou EMAIL_USE_SSL),
+# sem BREVO_API_KEY. Se BREVO_API_KEY estiver definida, ela tem precedência
+# sobre EMAIL_BACKEND: basta defini-la (com DEFAULT_FROM_EMAIL) no Render.
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+BREVO_API_TIMEOUT = float(os.getenv("BREVO_API_TIMEOUT", "10"))
+EMAIL_BACKEND = (
+    "apps.common.email_backends.BrevoApiEmailBackend"
+    if BREVO_API_KEY
+    else os.getenv(
+        "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
+    )
+)
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
